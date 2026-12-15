@@ -32,14 +32,9 @@ import pytest
 import torch
 
 from screamcast.distributed_halo import (
-    FACE_AXES,
     DistributedTileKNNHaloPadding_AllGather,
     NormalizedHaloAdjoint,
     TileTopology,
-    faces_to_plane,
-    from_plane,
-    plane_blocks,
-    to_plane,
 )
 from screamcast.regional import (
     AnchoredBoundary,
@@ -54,6 +49,14 @@ from screamcast.regional import (
     parse_region,
     region_plane_of,
     smooth,
+)
+from screamcast.regional_topology import (
+    FACE_AXES,
+    RegionalTileTopology,
+    faces_to_plane,
+    from_plane,
+    plane_blocks,
+    to_plane,
 )
 from screamcast.zarr_writer import FaceZarrWriteStep
 
@@ -147,14 +150,12 @@ def _single_process(monkeypatch):
 
 
 def _topology(region: str | None) -> TileTopology:
-    return TileTopology(
-        world_size=1,
-        rank=0,
-        face_size=FACE,
-        tile_size=TILE,
-        halo_width=HALO,
-        active_tiles=parse_region(region, FACE // TILE) if region else None,
-    )
+    kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
+    if region:
+        return RegionalTileTopology(
+            **kw, active_tiles=parse_region(region, FACE // TILE)
+        )
+    return TileTopology(**kw)
 
 
 def _halo(topology, grid):
@@ -224,7 +225,7 @@ def test_region_topology_and_ring():
     assert not set(topo.ring_tiles) & set(topo.global_tiles)
     assert topo.ring_on_plane and topo.boundary_tiles == topo.ring_tiles
     with pytest.raises(ValueError, match="rectangle"):
-        TileTopology(
+        RegionalTileTopology(
             world_size=1,
             rank=0,
             face_size=FACE,
@@ -250,7 +251,7 @@ def test_plane_regions_topology_and_ring():
     # inside face 0 and flush with its east edge: runs on the plane of faces 0 and 1
     assert _topology("3,1,5,8,12").region_plane == plane_blocks(0, east=True)
     with pytest.raises(ValueError, match="span faces"):
-        TileTopology(
+        RegionalTileTopology(
             world_size=1,
             rank=0,
             face_size=FACE,
@@ -402,7 +403,7 @@ def test_the_real_grid_joins_faces_as_the_plane_does():
         pytest.skip(f"no {path}")
     h5py = pytest.importorskip("h5py")
     from screamcast.cubesphere_transforms import reorder_cubesphere_to_2d_tensor
-    from screamcast.distributed_halo import plane_blocks
+    from screamcast.regional_topology import plane_blocks
 
     with h5py.File(path, "r") as f:
         flat = {k: torch.from_numpy(f[k][:].astype(np.float64)) for k in ("lat", "lon")}
@@ -822,7 +823,7 @@ def big_grid():
 def _window_holds(lat, lon, box, tiles, world_size, margin):
     """The run's own check (TileTopology), and every box cell ``margin`` tiles inside."""
     try:
-        topo = TileTopology(
+        topo = RegionalTileTopology(
             world_size=world_size,
             rank=0,
             face_size=BIG,
@@ -857,7 +858,7 @@ def test_the_box_window_holds_the_box_and_is_locally_minimal(
     assert len(tiles) % world_size == 0
     assert _window_holds(lat, lon, box, tiles, world_size, 1)
     # without any one edge row or column of tiles the window no longer does
-    topo = TileTopology(
+    topo = RegionalTileTopology(
         world_size=world_size,
         rank=0,
         face_size=BIG,
@@ -907,7 +908,7 @@ def test_a_box_at_a_plane_edge_gets_a_window_flush_with_it(big_grid):
     spec, margin = find_box_region(lat, lon, box, TILE, 4, margin_tiles=1)
     tiles = parse_region(spec, BIG // TILE)
     assert margin >= 1 and _window_holds(lat, lon, box, tiles, 4, 1)
-    topo = TileTopology(
+    topo = RegionalTileTopology(
         world_size=4,
         rank=0,
         face_size=BIG,

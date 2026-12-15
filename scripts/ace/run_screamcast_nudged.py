@@ -102,6 +102,7 @@ from screamcast.regional_averages import (
     load_grid_area_face,
     load_landfrac_face,
 )
+from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import (
     BLOCK as REPLAY_BLOCK,
 )
@@ -1270,18 +1271,20 @@ def main() -> None:
 
     logger.info("building halo exchange plan")
 
-    topology = TileTopology(
+    topology_args = dict(
         world_size=world_size,
         rank=rank,
         face_size=1024 * npg,
         tile_size=tile_size,
         halo_width=args.halo_width,
-        active_tiles=(
-            parse_region(args.region, 1024 * npg // tile_size)
-            if args.region is not None
-            else None
-        ),
     )
+    if args.region is not None:
+        topology = RegionalTileTopology(
+            **topology_args,
+            active_tiles=parse_region(args.region, 1024 * npg // tile_size),
+        )
+    else:
+        topology = TileTopology(**topology_args)
     if topology.is_regional:
         logger.info(
             "REGIONAL window %s: %d active tiles, %d ring tiles, boundary=%s",

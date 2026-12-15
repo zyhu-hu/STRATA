@@ -203,8 +203,9 @@ corner 7 min 18 s ([replay.md](replay.md#resources)).
 
 ## How it works
 
-- `TileTopology(active_tiles=...)` predicts only the window's tiles and spreads them over
-  the ranks. `ring_tiles` is the one-tile ring around them.
+- `RegionalTileTopology` (`screamcast/regional_topology.py`), the `TileTopology` of a
+  window, predicts only the window's tiles and spreads them over the ranks. `ring_tiles`
+  is the one-tile ring around them.
 - The halo exchange is the global one with its KNN source indices remapped onto the
   window + ring tiles, so with the true state in the ring every padded window tile is
   the global run's, bit for bit (`tests/test_regional.py`).
@@ -223,8 +224,8 @@ corner 7 min 18 s ([replay.md](replay.md#resources)).
 - A window lies on one plane: it cannot join three faces (a window across a cube
   corner). Its ring can: next to a face edge the plane does not cross, the ring comes
   from the faces beyond, and the anchored ring's `smooth` is taken on each face apart
-  (`TileTopology.ring_pieces`), so its block means do not blend across that edge; the
-  halo reads only the ring pixels within about the halo width (16 px) of the window. `--region-boundary
+  (`RegionalTileTopology.ring_pieces`), so its block means do not blend across that
+  edge; the halo reads only the ring pixels within about the halo width (16 px) of the window. `--region-boundary
   replicate` needs the ring on the plane and refuses such windows.
 - Windows flush with a south edge, a polar face's edge or a cube corner are checked
   on a toy cube (the halo equals the global halo bit for bit, and a perfect driver

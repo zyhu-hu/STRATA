@@ -14,9 +14,10 @@
 # limitations under the License.
 """Limited-area (regional window) STRATA rollouts.
 
-A regional run predicts only the active tiles of a ``TileTopology``: a rectangle of
-tiles on one cube face, or across the edge between an equatorial face and its east,
-north or south neighbour (a region *plane*, see ``distributed_halo.plane_blocks``).
+A regional run predicts only the active tiles of a ``RegionalTileTopology``: a
+rectangle of tiles on one cube face, or across the edge between an equatorial face and
+its east, north or south neighbour (a region *plane*, see
+``regional_topology.plane_blocks``).
 Boxes and distances below are in plane pixels. The halo of the tiles at the region edge
 reads a one-tile ``ring`` of the tiles that touch the region, on the plane or, where
 the region is flush with a face edge the plane does not cross, on the faces beyond.
@@ -50,10 +51,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from screamcast.distributed_halo import (
+from screamcast.distributed_halo import Tile, TileTopology
+from screamcast.regional_topology import (
     NORTH_POLAR_FACE,
-    Tile,
-    TileTopology,
+    RegionalTileTopology,
     base_offset,
     from_plane,
     plane_blocks,
@@ -423,7 +424,7 @@ def find_region(
         # the window must lie on this plane's faces as it runs (not inside one face)
         if region_plane_for(tiles, tpd) != blocks:
             continue
-        spec = TileTopology(
+        spec = RegionalTileTopology(
             world_size=1,
             rank=0,
             face_size=n,
@@ -539,7 +540,7 @@ def find_box_region(
                 for j in range(j0[c[k]], j1[c[k]])
             )
             try:
-                topo = TileTopology(
+                topo = RegionalTileTopology(
                     world_size=world_size,
                     rank=0,
                     face_size=n,

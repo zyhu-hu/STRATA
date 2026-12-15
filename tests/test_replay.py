@@ -34,6 +34,7 @@ import torch
 
 from screamcast.distributed_halo import TileTopology
 from screamcast.regional import parse_region
+from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import (
     Replay,
     ReplayStep,
@@ -132,14 +133,14 @@ def test_block_cells_keep_area_and_uniform_blocks():
 
 
 def _topology(world_size=1, rank=0, region=None) -> TileTopology:
-    return TileTopology(
-        world_size=world_size,
-        rank=rank,
-        face_size=FACE,
-        tile_size=TILE,
-        halo_width=4,
-        active_tiles=parse_region(region, FACE // TILE) if region else None,
+    kw = dict(
+        world_size=world_size, rank=rank, face_size=FACE, tile_size=TILE, halo_width=4
     )
+    if region:
+        return RegionalTileTopology(
+            **kw, active_tiles=parse_region(region, FACE // TILE)
+        )
+    return TileTopology(**kw)
 
 
 def _replay(topology, omega_lmax=0, window_steps=36, **kwargs) -> Replay:

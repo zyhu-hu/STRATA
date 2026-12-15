@@ -44,6 +44,7 @@ from screamcast.regional import (
     faces_to_pieces,
     parse_region,
 )
+from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import Replay, ReplayStep, StepKind, replay_plan
 from tests.test_regional import _cube_area, _cube_latlon
 
@@ -172,14 +173,12 @@ def _store_faces(spec, state: Era5) -> tuple[list[str], torch.Tensor]:
 
 
 def _topology(region=None) -> TileTopology:
-    return TileTopology(
-        world_size=1,
-        rank=0,
-        face_size=FACE,
-        tile_size=TILE,
-        halo_width=2,
-        active_tiles=parse_region(region, FACE // TILE) if region else None,
-    )
+    kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=2)
+    if region:
+        return RegionalTileTopology(
+            **kw, active_tiles=parse_region(region, FACE // TILE)
+        )
+    return TileTopology(**kw)
 
 
 def _replay(names, topology) -> Replay:

@@ -104,7 +104,6 @@ import torch
 import zarr
 
 from screamcast.cubesphere_transforms import reorder_cubesphere_to_2d_tensor
-from screamcast.distributed_halo import TileTopology, plane_parts
 from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
     ARCO_ERA5,
@@ -129,6 +128,7 @@ from screamcast.initial_conditions.ic_store import (
 )
 from screamcast.initial_conditions.layout import NLEV_SUBSET, VARS_3D
 from screamcast.regional import parse_region
+from screamcast.regional_topology import RegionalTileTopology, plane_parts
 from screamcast.replay import (
     BLOCK,
     ReplayStep,
@@ -560,10 +560,10 @@ def read_blocks(path: str, channels: list[str], tiles, tile_size: int) -> np.nda
 
 
 def read_box_blocks(
-    path: str, channels: list[str], topology: TileTopology
+    path: str, channels: list[str], topology: RegionalTileTopology
 ) -> list[np.ndarray]:
     """Block means ``(channels, H/8, W/8)`` of each of a regional run's ring pieces
-    (``TileTopology.ring_pieces``), in the piece's plane orientation, from a target
+    (``RegionalTileTopology.ring_pieces``), in the piece's plane orientation, from a target
     store."""
     group = zarr.open_group(path, mode="r")
     have = list(group.attrs["variables"])
@@ -818,7 +818,8 @@ def producer_tiles(
     region: str | None, tile_size: int, face_size: int, ring: bool = False
 ) -> list:
     """The tiles a producer builds: the window's (and, for an anchored ring, the tiles
-    of its ring pieces, ``TileTopology.boundary_tiles``), or every tile of the cube."""
+    of its ring pieces, ``RegionalTileTopology.boundary_tiles``), or every tile of the
+    cube."""
     n = face_size // tile_size
     if not region:
         if ring:
@@ -827,7 +828,7 @@ def producer_tiles(
     window = parse_region(region, n)
     if not ring:
         return list(window)
-    topology = TileTopology(
+    topology = RegionalTileTopology(
         world_size=1,
         rank=0,
         face_size=face_size,

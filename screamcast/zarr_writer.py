@@ -27,7 +27,7 @@ import torch.distributed as dist
 import zarr
 from einops import rearrange
 
-from screamcast.distributed_halo import plane_parts
+from screamcast.regional_topology import plane_parts
 
 logger = logging.getLogger(__name__)
 
