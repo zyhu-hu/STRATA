@@ -113,7 +113,7 @@ thread. The fine state never goes to disk.
   run, in the producer and in every rank, before it is used.
 - Relative paths, in the options and in the spec, are taken from the run's working
   directory, also by the producer.
-- `python -m screamcast.replay_targets produce --spec SPEC.json --out-dir DIR
+- `python scripts/ace/replay_producer.py --spec SPEC.json --out-dir DIR
   --run-init 2024-09-25T12 --hours 6 12 18 [--region R --tile-size 128 [--ring]]`
   builds targets ahead of a run, for example on a node that can reach the source when
   the compute nodes cannot; the run then reuses them.

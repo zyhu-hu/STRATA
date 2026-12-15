@@ -58,10 +58,11 @@ run directory; a gated producer builds that target without waiting for its gate.
 next source state is fetched while the GPU builds the current one, and the zarr write
 runs on its own thread.
 
-The producer process is this module's ``produce`` command; run by hand it builds the
-targets ahead of a run (on a node that can reach the source, say)::
+The producer process is ``scripts/ace/replay_producer.py`` (``produce`` here), which the
+runner starts through ``ProducerProcess``; run by hand it builds the targets ahead of a
+run (on a node that can reach the source, say)::
 
-    python -m screamcast.replay_targets produce --spec SPEC.json --out-dir DIR \\
+    python scripts/ace/replay_producer.py --spec SPEC.json --out-dir DIR \\
         --run-init 2024-09-25T12 --hours 6 12 18 \\
         [--region 3,10,14,7,11 --tile-size 128 [--ring]]
 
@@ -84,7 +85,6 @@ as for ``fast_ic``.
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import queue
@@ -104,7 +104,6 @@ import torch
 import zarr
 
 from screamcast.cubesphere_transforms import reorder_cubesphere_to_2d_tensor
-from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
     ARCO_ERA5,
     ChunkWriter,
@@ -839,37 +838,51 @@ def producer_tiles(
     return [*window, *topology.boundary_tiles]
 
 
-def produce(args: argparse.Namespace) -> None:
-    out_dir = args.out_dir
-    run_dir = args.run_dir or out_dir
+def produce(
+    *,
+    spec: str,
+    out_dir: str,
+    run_init: str,
+    hours: list[int],
+    stems: list[str],
+    history: str,
+    run_dir: str | None = None,
+    gates: list[int | None] | None = None,
+    mode: str = "ahead",
+    region: str | None = None,
+    ring: bool = False,
+    tile_size: int = 128,
+    face_size: int = 2048,
+    group_columns: int = 1 << 21,
+    device: str = "cuda",
+) -> None:
+    """Build the targets of a run at ``run_init + hours`` from the source ``spec`` (a
+    JSON path) into ``out_dir``. ``gates[k]`` is the analysis hour a ``gated`` producer
+    waits for before target ``k`` (None: none; default the previous target's hour);
+    ``history`` is the command recorded in each target's ``history``."""
+    run_dir = run_dir or out_dir
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(run_dir, exist_ok=True)
     for name in (FAILED, DONE):
         if os.path.exists(os.path.join(run_dir, name)):
             os.remove(os.path.join(run_dir, name))
-    history = history_entry(
-        [sys.executable, "-m", "screamcast.replay_targets", *sys.argv[1:]]
-    )
     start = time.perf_counter()
     parent = os.getppid()
     try:
-        spec = load_spec(args.spec)
+        spec_path = spec
+        spec = load_spec(spec_path)
         source = make_source(spec)
         origin = target_origin(spec)
-        run_init = np.datetime64(args.run_init, "s")
-        valids = [run_init + np.timedelta64(h, "h") for h in args.hours]
-        gates = (
-            [None if g < 0 else g for g in args.gates]
-            if args.gates
-            else [None, *args.hours[:-1]]
-        )
+        run_init = np.datetime64(run_init, "s")
+        valids = [run_init + np.timedelta64(h, "h") for h in hours]
+        gates = list(gates) if gates is not None else [None, *hours[:-1]]
         if len(gates) != len(valids):
             raise ValueError(f"{len(gates)} gates for {len(valids)} targets")
         missing = [str(v) for v in valids if not source.has(v)]
         if missing:
             raise ValueError(f"{spec['source']} has no state at {missing}")
-        tiles = producer_tiles(args.region, args.tile_size, args.face_size, args.ring)
-        channels = target_channels(args.vars.split(","))
+        tiles = producer_tiles(region, tile_size, face_size, ring)
+        channels = target_channels(stems)
         todo = []
         for v in valids:
             path = target_path(out_dir, v)
@@ -880,11 +893,11 @@ def produce(args: argparse.Namespace) -> None:
                     path,
                     channels=channels,
                     tiles=tiles,
-                    tile_size=args.tile_size,
+                    tile_size=tile_size,
                     origin=origin,
                 )
                 log(f"{hour_stamp(v)} exists, kept")
-        device = torch.device(args.device)
+        device = torch.device(device)
         on_cuda = device.type == "cuda"
         phis = np.asarray(zarr.open_array(spec["phis"], mode="r")[:], np.float32)
         vert, p0 = load_vert(spec["vert"])
@@ -894,17 +907,17 @@ def produce(args: argparse.Namespace) -> None:
             vert=vert,
             p0=p0,
             tiles=tiles,
-            tile_size=args.tile_size,
-            face_size=args.face_size,
+            tile_size=tile_size,
+            face_size=face_size,
             channels=channels,
-            group_columns=args.group_columns,
+            group_columns=group_columns,
         )
         if on_cuda:
             torch.cuda.empty_cache()  # the whole map is gone; its rows stay
         log(
             f"{spec['source']}: {len(todo)} of {len(valids)} target(s) to build "
-            f"{[hour_stamp(v) for v in todo]} -> {out_dir}, mode {args.mode}, "
-            f"{len(tiles)} tiles of {args.tile_size}, {len(channels)} channels, "
+            f"{[hour_stamp(v) for v in todo]} -> {out_dir}, mode {mode}, "
+            f"{len(tiles)} tiles of {tile_size}, {len(channels)} channels, "
             f"ready in {time.perf_counter() - start:.1f} s"
         )
         fetcher = ThreadPoolExecutor(1)
@@ -920,7 +933,7 @@ def produce(args: argparse.Namespace) -> None:
                 raise RuntimeError("the process that started the producer has exited")
 
         def gate(k: int) -> None:
-            if args.mode == "gated" and gates[k] is not None:
+            if mode == "gated" and gates[k] is not None:
                 wait_for_markers(
                     [
                         marker_path(
@@ -943,7 +956,7 @@ def produce(args: argparse.Namespace) -> None:
                     if attempt == 2:
                         raise
                     log(f"{hour_stamp(valids[k])}: {str(err)[:120]}; retry when idle")
-                    if args.mode == "ahead":
+                    if mode == "ahead":
                         time.sleep(30)
                     else:
                         wait_for_markers(
@@ -962,8 +975,8 @@ def produce(args: argparse.Namespace) -> None:
                 blocks,
                 channels=channels,
                 tiles=tiles,
-                tile_size=args.tile_size,
-                face_size=args.face_size,
+                tile_size=tile_size,
+                face_size=face_size,
                 valid=valid,
                 history=history,
                 source=source.describe(valid),
@@ -1020,6 +1033,7 @@ class ProducerProcess:
     def __init__(
         self,
         *,
+        script: str,
         spec: str,
         out_dir: str,
         run_dir: str,
@@ -1040,9 +1054,7 @@ class ProducerProcess:
         cmd = [
             sys.executable,
             "-P",  # import screamcast from PYTHONPATH below, not from the run's cwd
-            "-m",
-            "screamcast.replay_targets",
-            "produce",
+            script,
             "--spec",
             spec,
             "--out-dir",
@@ -1233,50 +1245,3 @@ class TargetReader:
         self.stop.set()
         for future in self.futures.values():
             future.cancel()
-
-
-# ------------------------------------------------------------------ CLI
-
-
-def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = p.add_subparsers(dest="cmd", required=True)
-    q = sub.add_parser("produce", help="build the targets of a run")
-    q.add_argument("--spec", required=True, help="source spec (JSON)")
-    q.add_argument("--out-dir", required=True, help="the target directory")
-    q.add_argument(
-        "--run-dir",
-        default=None,
-        help="FAILED, DONE and the run's markers (default: --out-dir)",
-    )
-    q.add_argument("--run-init", required=True, help="run start, YYYY-MM-DDTHH (UTC)")
-    q.add_argument("--hours", required=True, nargs="+", type=int, help="run hours")
-    q.add_argument(
-        "--gates",
-        type=int,
-        nargs="+",
-        help="per target, the analysis hour a gated producer waits for (-1: none); "
-        "default the previous target's",
-    )
-    q.add_argument("--mode", choices=MODES, default="ahead")
-    q.add_argument(
-        "--vars",
-        default="U,V,PotentialTemperature,qv,z_mid,omega,T_2m",
-        help="replayed variables (all levels of the 3D ones)",
-    )
-    q.add_argument("--region", default=None, help="build only this --region window")
-    q.add_argument(
-        "--ring",
-        action="store_true",
-        help="also the window's ring tiles (anchored ring)",
-    )
-    q.add_argument("--tile-size", type=int, default=128)
-    q.add_argument("--face-size", type=int, default=2048)
-    q.add_argument("--group-columns", type=int, default=1 << 21)
-    q.add_argument("--device", default="cuda")
-    args = p.parse_args()
-    produce(args)
-
-
-if __name__ == "__main__":
-    main()

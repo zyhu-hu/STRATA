@@ -336,7 +336,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "next equatorial face to the east, a negative i0 the south polar face "
             "(the '=' form: --region=3,-4,4,5,13). The ring is the tiles that touch "
             "the window, on any face. "
-            "`python -m screamcast.regional "
+            "`python scripts/ace/find_region.py "
             "--lat .. --lon .. --tiles N --latlon latlon_ne1024pg2.nc` prints one "
             "for a point. Needs "
             "--correction none (see docs/regional_window.md)."
@@ -350,8 +350,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "box runs east from LON0 to LON1, so LON0 > LON1 crosses the dateline): "
             "the smallest --region that holds every grid cell of the box with "
             "--region-margin-tiles tiles to spare, lies on one plane and has a "
-            "multiple of the world size of tiles. `python -m "
-            "screamcast.regional --latlon-box ..` prints the same window. A box "
+            "multiple of the world size of tiles. `python "
+            "scripts/ace/find_region.py --latlon-box ..` prints the same window. A box "
             "south of the equator needs the '=' form: --region-latlon=-40,-20,140,160."
         ),
     )
@@ -1785,6 +1785,9 @@ def main() -> None:
             if visible:
                 gpu = visible.split(",")[device.index]
             producer = ProducerProcess(
+                script=os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)), "replay_producer.py"
+                ),
                 spec=args.driver_onthefly,
                 out_dir=args.driver_target_dir,
                 run_dir=run_dir,

@@ -23,7 +23,6 @@ from the source's hours, the atomic appearance of a target, the markers and the
 producer loop in each mode.
 """
 
-import argparse
 import json
 import os
 import shutil
@@ -59,6 +58,13 @@ SOUTH_REGION = (
     "3,0,2,1,3"  # 2 x 2 tiles flush with face 3's south edge: ring off the plane
 )
 ORIGIN = {"source": "synthetic"}
+PRODUCER = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..",
+    "scripts",
+    "ace",
+    "replay_producer.py",
+)
 
 
 # ------------------------------------------------------------------ fixtures
@@ -572,20 +578,17 @@ class _FakeSource:
 
 
 def _produce_args(spec_path, out_dir, mode, region=None):
-    return argparse.Namespace(
+    return dict(
         spec=spec_path,
         out_dir=str(out_dir),
-        run_dir=None,
         run_init="2024-09-25T12",
         hours=[6, 12],
-        gates=None,
+        stems=STEMS,
+        history="test",
         mode=mode,
-        vars=",".join(STEMS),
         region=region,
-        ring=False,
         tile_size=TILE,
         face_size=FACE,
-        group_columns=1 << 21,
         device="cpu",
     )
 
@@ -598,7 +601,7 @@ def test_producer_builds_every_target_in_each_mode(inputs, tmp_path, monkeypatch
     t0 = np.datetime64("2024-09-25T12")
     if mode == "gated":  # the second target waits for the analysis at +6 h
         rt.mark(str(tmp_path), "analysis", t0 + np.timedelta64(6, "h"))
-    rt.produce(_produce_args(spec_path, tmp_path, mode, REGION))
+    rt.produce(**_produce_args(spec_path, tmp_path, mode, REGION))
     assert (tmp_path / rt.DONE).exists() and not (tmp_path / rt.FAILED).exists()
     assert source.calls == ["2024-09-25T18:00:00", "2024-09-26T00:00:00"]
 
@@ -627,11 +630,11 @@ def test_producer_builds_every_target_in_each_mode(inputs, tmp_path, monkeypatch
     # a rerun keeps the targets that cover it and builds nothing
     rerun = _FakeSource()
     monkeypatch.setattr(rt, "make_source", lambda s: rerun)
-    rt.produce(_produce_args(spec_path, tmp_path, "ahead", REGION))
+    rt.produce(**_produce_args(spec_path, tmp_path, "ahead", REGION))
     assert rerun.calls == []
     # a global run cannot use a window's targets
     with pytest.raises(ValueError, match="does not cover"):
-        rt.produce(_produce_args(spec_path, tmp_path, "ahead", None))
+        rt.produce(**_produce_args(spec_path, tmp_path, "ahead", None))
     assert "does not cover" in (tmp_path / rt.FAILED).read_text()
 
 
@@ -653,7 +656,7 @@ def test_producer_waits_for_its_marker(inputs, tmp_path, monkeypatch):
 
     monkeypatch.setattr(rt.os.path, "exists", exists)
     with pytest.raises(TimeoutError):
-        rt.produce(_produce_args(spec_path, tmp_path, "gated", REGION))
+        rt.produce(**_produce_args(spec_path, tmp_path, "gated", REGION))
     t0 = np.datetime64("2024-09-25T12")
     built = [6]
     for h in built:
@@ -687,7 +690,7 @@ def test_a_request_opens_a_gated_target(inputs, tmp_path, monkeypatch):
     monkeypatch.setattr(rt.os.path, "exists", exists)
     t0 = np.datetime64("2024-09-25T12")
     rt.mark(str(tmp_path), "request", t0 + np.timedelta64(12, "h"))
-    rt.produce(_produce_args(spec_path, tmp_path, "gated", REGION))
+    rt.produce(**_produce_args(spec_path, tmp_path, "gated", REGION))
     for h in (6, 12):
         assert os.path.isdir(rt.target_path(str(tmp_path), t0 + np.timedelta64(h, "h")))
     assert (tmp_path / rt.DONE).exists()
@@ -708,6 +711,7 @@ def test_producer_process_failure_reaches_the_readers(tmp_path, monkeypatch):
     (this / "request_2024092518").touch()
     (other / "analysis_2024092518").touch()
     proc = rt.ProducerProcess(
+        script=PRODUCER,
         spec="bad.json",
         out_dir="targets",
         run_dir=run_dir,
@@ -741,14 +745,14 @@ def test_a_target_from_another_source_is_never_used(inputs, tmp_path, monkeypatc
     stops the producer, and every reader refuses it even before the producer looks."""
     spec, spec_path = inputs
     monkeypatch.setattr(rt, "make_source", lambda s: _FakeSource())
-    rt.produce(_produce_args(spec_path, tmp_path, "ahead", REGION))
+    rt.produce(**_produce_args(spec_path, tmp_path, "ahead", REGION))
     other = {**spec, "era5_zarr": "gs://another/era5.zarr"}
     other_path = tmp_path / "other.json"
     other_path.write_text(json.dumps(other))
     rerun = _FakeSource()
     monkeypatch.setattr(rt, "make_source", lambda s: rerun)
     with pytest.raises(ValueError, match="built from"):
-        rt.produce(_produce_args(str(other_path), tmp_path, "ahead", REGION))
+        rt.produce(**_produce_args(str(other_path), tmp_path, "ahead", REGION))
     assert rerun.calls == [] and "built from" in (tmp_path / rt.FAILED).read_text()
 
     (tmp_path / rt.FAILED).unlink()

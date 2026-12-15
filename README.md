@@ -308,7 +308,7 @@ files are kept; if the AWS bucket answers HTTP 503, add
   east from `LON0` to `LON1`; write a southern box with `=`
   (`--region-latlon=-40,-20,140,160`). The window's edge is a one-tile ring that follows
   the driver's large-scale change, so a window always needs a driver
-  (`--driver-onthefly`). `python -m screamcast.regional --latlon-box 8,18,-91,-79
+  (`--driver-onthefly`). `python scripts/ace/find_region.py --latlon-box 8,18,-91,-79
   --world-size 8 --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc` prints the window
   (`--region face,i0,i1,j0,j1`) first. Windows can cross cube-face edges and touch cube
   corners.

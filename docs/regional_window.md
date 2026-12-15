@@ -42,11 +42,11 @@ base of an east join). It can be written in either frame, `0,2,6,0,4` or `3,2,6,
 A window flush with a face edge its plane does not cross (an equatorial face's south
 edge, a polar face's edge, two edges at a cube corner, or a window as wide as a face)
 takes its ring from the faces beyond that edge; at a cube corner, where three faces
-meet, a corner tile has seven neighbours instead of eight. `screamcast.regional` finds a
-window around a point:
+meet, a corner tile has seven neighbours instead of eight. `scripts/ace/find_region.py`
+finds a window around a point:
 
 ```bash
-python -m screamcast.regional --lat 12 --lon 0 --tiles 8 \
+python scripts/ace/find_region.py --lat 12 --lon 0 --tiles 8 \
   --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc"
 ```
 
@@ -75,7 +75,7 @@ of the equator must be written with `=` (`--region-latlon=-40,-20,140,160`), or 
 command-line parser takes it for an option. To see the window first:
 
 ```bash
-python -m screamcast.regional --latlon-box 8,18,-91,-79 --world-size 8 \
+python scripts/ace/find_region.py --latlon-box 8,18,-91,-79 --world-size 8 \
   --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc"
 ```
 
@@ -165,7 +165,7 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_ian_2022092612.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_ian_20220*.zarr \
-  --region "$(python -m screamcast.regional --lat 20 --lon -82 --tiles 8 \
+  --region "$(python scripts/ace/find_region.py --lat 20 --lon -82 --tiles 8 \
       --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc | head -1)" \
   ... (the other options of the README's command)
 ```
