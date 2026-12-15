@@ -24,6 +24,14 @@ Modes are degree-major: mode ``l*l + l + m`` for ``m = -l..l``. ``m > 0`` is
 ``m = 0`` is ``P_l0``, with ``P_lm`` normalised so every mode has unit L2 norm on the
 unit sphere and no Condon-Shortley phase. All modes of degree ``< L`` are therefore the
 first ``L**2`` entries.
+
+``sht_omega_filter.DistributedSHTHighpass`` (the omega high-pass of the rollout) does the
+same analysis and synthesis with a stored basis: a complex ``modes x points`` matrix
+from ``scipy.special.sph_harm_y``, built once per rank. That suits its few modes
+(``--sht-omega-lmax 3``: 9). Replay at ``ell_half`` 160 truncates at degree 414, 172,225
+modes; on one rank's 3.1 M pixels of an 8-rank ne1024pg2 run that matrix would hold
+about 4.3 TB, hence the chunked recursion here. The conventions also differ: complex
+modes of degree ``< lmax`` there, real modes of degree ``<= lmax`` here.
 """
 
 from __future__ import annotations
