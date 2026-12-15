@@ -43,6 +43,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum, auto
 
 import numpy as np
 import torch
@@ -59,18 +60,27 @@ BLOCK = 8  # fine pixels per analysis block side (ne1024pg2 -> ne128pg2)
 DEFAULT_VARS = ("U", "V", "PotentialTemperature", "qv", "z_mid", "omega", "T_2m")
 
 
+class StepKind(Enum):
+    """What a ``ReplayStep`` does."""
+
+    WINDOW = auto()
+    SNAPSHOT = auto()
+    ANALYSIS = auto()
+    RESTORE = auto()
+
+
 @dataclass(frozen=True)
 class ReplayStep:
     """One action of the replay schedule.
 
-    ``window`` advances the run from hour ``hour - 1`` to ``hour``, forced by the
+    ``WINDOW`` advances the run from hour ``hour - 1`` to ``hour``, forced by the
     increment of analysis ``forced_by`` when set; ``main`` is False for the predictor
-    windows that the corrector re-runs (their output is not written). ``snapshot`` saves
-    the state at ``hour``, ``analysis`` computes the increment at ``hour`` from the
-    current state and ``restore`` rewinds to the snapshot of ``hour``.
+    windows that the corrector re-runs (their output is not written). ``SNAPSHOT``
+    saves the state at ``hour``, ``ANALYSIS`` computes the increment at ``hour`` from
+    the current state and ``RESTORE`` rewinds to the snapshot of ``hour``.
     """
 
-    kind: str
+    kind: StepKind
     hour: int
     forced_by: int | None = None
     main: bool = True
@@ -96,21 +106,24 @@ def replay_plan(n_hours: int, every: int, driver_hours: set[int]) -> list[Replay
     done = 0  # end hour of the written trajectory so far
     for t in analyses:
         start = t - half
-        steps += [ReplayStep("window", h) for h in range(done + 1, start + 1)]
-        steps.append(ReplayStep("snapshot", start))
-        steps += [ReplayStep("window", h, main=False) for h in range(start + 1, t + 1)]
-        steps.append(ReplayStep("analysis", t))
-        steps.append(ReplayStep("restore", start))
+        steps += [ReplayStep(StepKind.WINDOW, h) for h in range(done + 1, start + 1)]
+        steps.append(ReplayStep(StepKind.SNAPSHOT, start))
         steps += [
-            ReplayStep("window", h, forced_by=t) for h in range(start + 1, t + half + 1)
+            ReplayStep(StepKind.WINDOW, h, main=False) for h in range(start + 1, t + 1)
+        ]
+        steps.append(ReplayStep(StepKind.ANALYSIS, t))
+        steps.append(ReplayStep(StepKind.RESTORE, start))
+        steps += [
+            ReplayStep(StepKind.WINDOW, h, forced_by=t)
+            for h in range(start + 1, t + half + 1)
         ]
         done = t + half
-    steps += [ReplayStep("window", h) for h in range(done + 1, n_hours + 1)]
+    steps += [ReplayStep(StepKind.WINDOW, h) for h in range(done + 1, n_hours + 1)]
     return steps
 
 
 def analysis_hours(plan: list[ReplayStep]) -> list[int]:
-    return [s.hour for s in plan if s.kind == "analysis"]
+    return [s.hour for s in plan if s.kind is StepKind.ANALYSIS]
 
 
 def channel_level(name: str) -> tuple[str, int | None]:
@@ -394,15 +407,15 @@ def run_with_replay(
     snapshots: dict[int, object] = {}
     forcing_of: dict[int, torch.Tensor] = {}  # windows never overlap: one at a time
     for step in plan:
-        if step.kind == "window":
+        if step.kind is StepKind.WINDOW:
             forcing = None if step.forced_by is None else forcing_of[step.forced_by]
             state = advance_hour(state, step.hour, forcing, step.main)
-        elif step.kind == "snapshot":
+        elif step.kind is StepKind.SNAPSHOT:
             snapshots[step.hour] = copy(state)
-        elif step.kind == "analysis":
+        elif step.kind is StepKind.ANALYSIS:
             forcing_of.clear()
             forcing_of[step.hour] = increment(state, step.hour)
-        elif step.kind == "restore":
+        elif step.kind is StepKind.RESTORE:
             state = snapshots.pop(step.hour)
         else:
             raise ValueError(f"unknown replay step {step.kind!r}")

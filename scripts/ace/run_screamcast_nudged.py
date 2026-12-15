@@ -111,6 +111,7 @@ from screamcast.replay import (
 from screamcast.replay import (
     Replay,
     ReplayStep,
+    StepKind,
     analysis_hours,
     level_ramp_weights,
     replay_plan,
@@ -1759,7 +1760,7 @@ def main() -> None:
                 driver_source, t0, args.driver_every_hours, (n_steps - 1) * dt_hours
             )
         n_hours = int(np.ceil(n_steps * dt_hours))
-        steps = plan or [ReplayStep("window", h) for h in range(1, n_hours + 1)]
+        steps = plan or [ReplayStep(StepKind.WINDOW, h) for h in range(1, n_hours + 1)]
         schedule = target_schedule(steps, ring)
         stems = producer_stems(
             args.replay_vars.split(",") if args.replay else [],

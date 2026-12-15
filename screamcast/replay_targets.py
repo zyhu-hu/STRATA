@@ -129,7 +129,13 @@ from screamcast.initial_conditions.ic_store import (
 )
 from screamcast.initial_conditions.layout import NLEV_SUBSET, VARS_3D
 from screamcast.regional import parse_region
-from screamcast.replay import BLOCK, ReplayStep, block_mean, channel_level
+from screamcast.replay import (
+    BLOCK,
+    ReplayStep,
+    StepKind,
+    block_mean,
+    channel_level,
+)
 
 FAILED = "FAILED"
 DONE = "DONE"
@@ -354,9 +360,9 @@ def target_schedule(
     if ring:
         need_ring(0)
     for step in plan:
-        if step.kind == "window" and ring:
+        if step.kind is StepKind.WINDOW and ring:
             need_ring(step.hour)
-        elif step.kind == "analysis":
+        elif step.kind is StepKind.ANALYSIS:
             gates.setdefault(step.hour, last)
             last = step.hour
     return list(gates.items())

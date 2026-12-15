@@ -44,7 +44,7 @@ from screamcast.regional import (
     faces_to_pieces,
     parse_region,
 )
-from screamcast.replay import Replay, ReplayStep, replay_plan
+from screamcast.replay import Replay, ReplayStep, StepKind, replay_plan
 from tests.test_regional import _cube_area, _cube_latlon
 
 FACE, TILE = 64, 16  # 2 x 2 blocks per tile
@@ -391,7 +391,7 @@ def test_schedule_reads_ring_drivers_before_the_steps_reach_them():
         (24, 18),
     ]
     # a window without replay: no analyses, nothing to gate on
-    windows = [ReplayStep("window", h) for h in range(1, 25)]
+    windows = [ReplayStep(StepKind.WINDOW, h) for h in range(1, 25)]
     assert rt.target_schedule(windows, [0, 6, 12, 18, 24]) == [
         (h, None) for h in (0, 6, 12, 18, 24)
     ]

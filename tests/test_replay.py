@@ -37,6 +37,7 @@ from screamcast.regional import parse_region
 from screamcast.replay import (
     Replay,
     ReplayStep,
+    StepKind,
     analysis_hours,
     block_cells,
     level_ramp_weights,
@@ -57,7 +58,7 @@ ELL_HALF = 3.0
 
 def test_plan_has_one_main_window_per_hour_in_order():
     plan = replay_plan(24, 6, {0, 6, 12, 18, 24})
-    main = [s.hour for s in plan if s.kind == "window" and s.main]
+    main = [s.hour for s in plan if s.kind is StepKind.WINDOW and s.main]
     assert main == list(range(1, 25))
     assert analysis_hours(plan) == [6, 12, 18]  # 24 + 3 > 24
 
@@ -65,12 +66,16 @@ def test_plan_has_one_main_window_per_hour_in_order():
 def test_each_analysis_is_predicted_then_rerun_over_its_centred_window():
     plan = replay_plan(24, 6, {6, 12, 18})
     for t in (6, 12, 18):
-        i = plan.index(ReplayStep("analysis", t))
-        assert plan[i + 1] == ReplayStep("restore", t - 3)
-        predictor = [s.hour for s in plan[:i] if s.kind == "window" and not s.main]
+        i = plan.index(ReplayStep(StepKind.ANALYSIS, t))
+        assert plan[i + 1] == ReplayStep(StepKind.RESTORE, t - 3)
+        predictor = [
+            s.hour for s in plan[:i] if s.kind is StepKind.WINDOW and not s.main
+        ]
         assert predictor[-3:] == [t - 2, t - 1, t]
-        assert plan.index(ReplayStep("snapshot", t - 3)) < i
-        forced = [s.hour for s in plan if s.kind == "window" and s.forced_by == t]
+        assert plan.index(ReplayStep(StepKind.SNAPSHOT, t - 3)) < i
+        forced = [
+            s.hour for s in plan if s.kind is StepKind.WINDOW and s.forced_by == t
+        ]
         assert forced == list(range(t - 2, t + 4))
         assert all(s.main for s in plan if s.forced_by == t)
 
@@ -79,18 +84,24 @@ def test_missing_driver_leaves_its_window_free():
     plan = replay_plan(24, 6, {6, 18})
     assert analysis_hours(plan) == [6, 18]
     assert not any(s.forced_by == 12 for s in plan)
-    assert [s.hour for s in plan if s.kind == "window" and s.main] == list(range(1, 25))
+    assert [s.hour for s in plan if s.kind is StepKind.WINDOW and s.main] == list(
+        range(1, 25)
+    )
 
 
 def test_no_driver_or_short_run_is_a_plain_run():
-    assert replay_plan(24, 6, set()) == [ReplayStep("window", h) for h in range(1, 25)]
+    assert replay_plan(24, 6, set()) == [
+        ReplayStep(StepKind.WINDOW, h) for h in range(1, 25)
+    ]
     assert analysis_hours(replay_plan(8, 6, {6})) == []
 
 
 def test_window_may_end_at_the_last_hour():
     plan = replay_plan(9, 6, {6})
     assert analysis_hours(plan) == [6]
-    assert [s.hour for s in plan if s.kind == "window" and s.main] == list(range(1, 10))
+    assert [s.hour for s in plan if s.kind is StepKind.WINDOW and s.main] == list(
+        range(1, 10)
+    )
 
 
 def test_interval_must_be_even():
