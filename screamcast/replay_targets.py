@@ -29,8 +29,8 @@ builds only the columns of the window's tiles, and of its ring tiles when the ri
 anchored. Each rank of the run reads, on a background thread (``TargetReader``), the
 blocks of its own tiles for ``Replay.add_block_target`` and the blocks of the window and
 ring pieces for ``AnchoredBoundary.add_blocks``. The block means are those
-``Replay.add_target`` and the ring take of a driver store built by ``fast_ic`` or
-``hres_forecast`` from the same source state.
+``Replay.add_target`` and the ring take of a full-resolution driver store built with
+``fast_ic.build_ic`` from the same source state.
 
 A target appears atomically: it is written to ``<name>.partial<pid>`` and renamed. It
 records its ``origin`` (``target_origin``: the source state and the ``fast_ic``

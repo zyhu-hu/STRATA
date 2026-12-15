@@ -122,7 +122,7 @@ thread. The fine state never goes to disk.
 
 `--ic-onthefly SPEC.json` (with `--driver-target-dir DIR`): at start-up, before the model
 loads, rank 0 builds the full initial condition from the spec's source with
-`fast_ic.build_ic` (the steps of `fast_ic`, `hres_ic` and `hres_forecast`) into
+`fast_ic.build_ic` (the steps of `fast_ic` and `hres_ic`) into
 `DIR/ic_<YYYYMMDDHH>.zarr` (about 9 GB). The spec may be the driver's; it also needs the
 statics `latlon` (the `lat`/`lon` NetCDF) and `scream_ref` (the directory with
 `sgh30.zarr` and `landfrac.zarr`), as `fast_ic` does. The initial time is
@@ -171,31 +171,11 @@ wording each asks for.
 
 ## Driver stores
 
-A source the producer does not read (another model, the 2023 HRES files) can drive a run
-as full-resolution stores instead: `--ic-store` and `--driver-stores` take the place of
-`--ic-onthefly` and `--driver-onthefly`. `hres_forecast` builds one store per lead from
-an HRES forecast (about 9 GB each; the lead-0 store is the initial condition; see
-[regional_window.md](regional_window.md#driver-stores)):
-
-```bash
-python -m screamcast.initial_conditions.hres_forecast \
-  --init 2024-09-25T12 --leads 0 6 12 18 24 --tag-prefix helene \
-  --out-dir "$WORK/ics" --cache "$WORK/grib" \
-  --opendata-root https://storage.googleapis.com/ecmwf-open-data \
-  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
-  --vert "$WORK/vert_coord_E3SM_L128.nc"
-```
-
-```bash
-torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
-  --run-name helene_window_replay_stores \
-  --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_helene_f000.zarr" \
-  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_helene_f0*.zarr \
-  --region 3,10,14,7,11 --replay \
-  ... (the other options of the README's command)
-```
+A source the producer does not read (the HRES analyses of 2016-2022 in WeatherBench2's
+`hres_t0`, built by `hres_ic`, or another model) can drive a run as full-resolution
+stores instead: `--ic-store` and `--driver-stores` take the place of `--ic-onthefly` and
+`--driver-onthefly`. [regional_window.md](regional_window.md#driver-stores) shows how to
+build them and the command; a replayed run adds `--replay`.
 
 The initial condition and the drivers are chosen apart: `--ic-store` also combines with
 `--driver-onthefly`, and `--ic-onthefly` with `--driver-stores`. With none of the four

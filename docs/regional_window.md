@@ -135,31 +135,25 @@ every region; they are then averages over the window.
 
 ## Driver stores
 
-A driver the producer does not read (ERA5 hours from `fast_ic`, HRES analyses from
-`hres_ic` for a hindcast, another model) can be given as full-resolution one-frame
-stores instead: `--ic-store` and `--driver-stores` take the place of `--ic-onthefly` and
-`--driver-onthefly` (either pair can also be mixed with the other). Stores also keep the
-driver's full-resolution fields to look at.
+A driver the producer does not read (the 6-hourly HRES analyses of 2016-2022 in
+WeatherBench2's `hres_t0`, built by `hres_ic` for a hindcast, or another model) can be
+given as full-resolution one-frame stores instead: `--ic-store` and `--driver-stores`
+take the place of `--ic-onthefly` and `--driver-onthefly` (either pair can also be mixed
+with the other). Stores also keep the driver's full-resolution fields to look at.
 
-`screamcast.initial_conditions.hres_forecast` builds one store per lead of an HRES
-forecast (about 9 GB each) from ECMWF open data (00 and 12 UTC forecasts from 2024-03-05
-12 UTC on) or, with `--archive wb2`, from WeatherBench2 (00 and 12 UTC forecasts from
-2016 to 2023-01-10 12 UTC, 6-hourly leads, no `--cache`), with the same steps as
-`fast_ic` and `hres_ic` (see [initial_conditions.md](initial_conditions.md) for the map,
-statics and L128 file). The lead-0 store is the HRES analysis and serves as the initial
-condition:
+`hres_ic` and `fast_ic` write one store per time (about 9 GB each, see
+[initial_conditions.md](initial_conditions.md) for the map, statics and L128 file), for
+example the HRES analyses every 6 h for a day of Hurricane Ian:
 
 ```bash
-python -m screamcast.initial_conditions.hres_forecast \
-  --init 2025-08-15T12 --leads 0 6 12 18 24 --tag-prefix erin \
-  --out-dir "$WORK/ics" --cache "$WORK/grib" \
-  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
-  --vert "$WORK/vert_coord_E3SM_L128.nc"
+for t in 2022-09-26T12 2022-09-26T18 2022-09-27T00 2022-09-27T06 2022-09-27T12; do
+  python -m screamcast.initial_conditions.hres_ic \
+    --timestamp "$t:00:00" --tag "ian_${t//[-T]/}" --out-dir "$WORK/ics" \
+    --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
+    --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
+    --vert "$WORK/vert_coord_E3SM_L128.nc"
+done
 ```
-
-If the AWS bucket answers HTTP 503 (`SlowDown`), read the same files from ECMWF's
-Google Cloud mirror with `--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
 
 Then run the window with the stores in place of the on-the-fly options.
 `--driver-stores` takes the stores in any order; their `initial_time` attributes are the
@@ -167,11 +161,11 @@ valid times:
 
 ```bash
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
-  --run-name erin_window_stores \
+  --run-name ian_window_stores \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_erin_f000.zarr" \
-  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_erin_f0*.zarr \
-  --region "$(python -m screamcast.regional --lat 25 --lon -70 --tiles 8 \
+  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_ian_2022092612.zarr" \
+  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_ian_20220*.zarr \
+  --region "$(python -m screamcast.regional --lat 20 --lon -82 --tiles 8 \
       --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc | head -1)" \
   ... (the other options of the README's command)
 ```
@@ -184,8 +178,7 @@ minutes.
 Measured on one node of 8 NVIDIA H100 80 GB GPUs (2026-11-17), Hurricane Helene with
 the HRES forecast of 2024-09-25 12 UTC as the driver (5 stores, +0 to +24 h). The
 8 x 8-tile window is `3,9,17,5,13` (it reaches one tile row into the north polar face);
-the 4 x 4-tile window is `3,10,14,7,11`, all on face 3. Building the 5 HRES stores
-(`hres_forecast`, one GPU, downloads included) took 134 s.
+the 4 x 4-tile window is `3,10,14,7,11`, all on face 3.
 
 | Step | 8 x 8 tiles (64) | 4 x 4 tiles (16) |
 |---|---|---|
