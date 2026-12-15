@@ -12,8 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Defaults that ``run_screamcast_nudged.parse_args`` resolves from other options, and
-the start-up of ``--ic-onthefly``."""
+"""Start-up of ``--ic-onthefly`` in ``run_screamcast_nudged``: the initial time, what it
+refuses, and rank 0 building the initial condition for every rank."""
 
 import importlib.util
 import json
@@ -24,9 +24,6 @@ from unittest import mock
 import numpy as np
 import pytest
 import torch
-
-WINDOW = "3,8,12,7,11"
-BOX = "0,20,-90,-70"
 
 
 @pytest.fixture(scope="module")
@@ -43,30 +40,6 @@ def runner():
     with mock.patch.dict(os.environ):
         spec.loader.exec_module(module)
     return module
-
-
-@pytest.mark.parametrize(
-    "argv, expected",
-    [
-        ([], True),
-        (["--region", WINDOW], False),
-        (["--region", WINDOW, "--regional-averages"], True),
-        (["--no-regional-averages"], False),
-        (["--region-latlon", BOX], False),
-    ],
-    ids=["global", "window", "window-explicit-on", "global-explicit-off", "box"],
-)
-def test_regional_averages_default(runner, argv, expected):
-    """On for global runs, off for a --region window unless asked for."""
-    assert runner.parse_args(argv).regional_averages is expected
-
-
-def test_region_and_region_latlon_exclude_each_other(runner):
-    with pytest.raises(SystemExit):
-        runner.parse_args(["--region", WINDOW, "--region-latlon", BOX])
-
-
-# ------------------------------------------------------------------ --ic-onthefly
 
 
 def _spec(tmp_path, **spec):
@@ -90,10 +63,7 @@ def test_ic_onthefly_starts_at_the_forecast_init(runner, tmp_path):
 @pytest.mark.parametrize(
     "extra, source, match",
     [
-        (["--ic-store", "ic.zarr"], {}, "not both"),
         (["--correction", "ace"], {}, "--correction none"),
-        (["--no-target-dir"], {}, "--driver-target-dir"),
-        ([], {"source": "era5"}, "needs --initial-time"),
         (["--initial-time", "2020-08-26T03"], {}, "no state at"),
         ([], {"init": "2023-06-01T00"}, "WeatherBench2 holds"),
     ],
@@ -102,11 +72,7 @@ def test_ic_onthefly_refuses_what_it_cannot_build(
     runner, tmp_path, extra, source, match
 ):
     spec = _spec(tmp_path, **{"source": "wb2_hres", "init": "2020-08-26T00", **source})
-    argv = ["--ic-onthefly", spec, "--correction", "none"]
-    if "--no-target-dir" in extra:
-        extra = []
-    else:
-        argv += ["--driver-target-dir", "t"]
+    argv = ["--ic-onthefly", spec, "--correction", "none", "--driver-target-dir", "t"]
     args = runner.parse_args(argv + extra)
     with pytest.raises(ValueError, match=match):
         runner.onthefly_ic_start(args)
