@@ -493,7 +493,10 @@ def test_wait_for_target_stops_on_failed_done_and_timeout(tmp_path):
 
 def test_a_prefetched_targets_timeout_counts_from_get(tmp_path):
     """A gated target is built only after the previous analysis, which can be longer
-    after start-up than the timeout: the timeout counts from the run's ``get``."""
+    after start-up than the timeout: the timeout counts from the run's ``get``.
+
+    The timeout is well above the 0.5 s poll of ``wait_for_target``: the background
+    thread may take a whole poll to see a target that has just appeared."""
     t0 = np.datetime64("2024-09-25T12")
     reader = rt.TargetReader(
         str(tmp_path),
@@ -501,10 +504,10 @@ def test_a_prefetched_targets_timeout_counts_from_get(tmp_path):
         t0,
         lambda path: path,
         check=_ok,
-        timeout=0.5,
+        timeout=2.0,
     )
     reader.prefetch([6, 12])
-    time.sleep(1.0)  # the run integrates to +6 h; nothing is built yet
+    time.sleep(2.5)  # the run integrates to +6 h; nothing is built yet
     for h in (6, 12):
         os.makedirs(rt.target_path(str(tmp_path), reader.valid(h)))
         path, _ = reader.get(h)
@@ -513,7 +516,7 @@ def test_a_prefetched_targets_timeout_counts_from_get(tmp_path):
     start = time.perf_counter()
     with pytest.raises(TimeoutError):
         reader.get(18)  # never built: the run gives up a timeout after asking
-    assert 0.4 < time.perf_counter() - start < 3.0
+    assert 1.9 < time.perf_counter() - start < 5.0
     reader.close()
 
 
