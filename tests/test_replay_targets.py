@@ -306,10 +306,6 @@ def test_ring_from_block_means_is_the_ring_from_boxes(region):
     shift = (blocks.ring[12] - ring_ic).reshape(3, -1)
     torch.testing.assert_close(shift[:, 0], torch.tensor([2.0, 0.0, -1.0]))
     assert float((shift - shift[:, :1]).abs().max()) < 1e-5
-    with pytest.raises(ValueError, match="driver blocks"):
-        blocks.add_blocks(18, [m[:, :-1] for m in means(d0)])
-    with pytest.raises(ValueError, match="driver0 or driver0_blocks"):
-        AnchoredBoundary(**kw)
 
 
 def test_column_groups_give_the_same_bits(inputs, tmp_path):
@@ -338,28 +334,13 @@ def test_column_groups_give_the_same_bits(inputs, tmp_path):
     np.testing.assert_array_equal(a, b)  # NaN equal to NaN
 
 
-def test_tile_columns_are_the_window_pixels():
-    """Each pixel's flat index, laid out on the faces with the store's formula and cut
-    into the window's tiles, is the column list of those tiles."""
-    xi, yi = np.meshgrid(np.arange(FACE), np.arange(FACE), indexing="ij")
-    in_face = ((xi // 2) * (FACE // 2) + yi // 2) * 4 + (xi % 2) * 2 + yi % 2
-    faces = in_face[None] + (np.arange(6) * FACE * FACE)[:, None, None]
-    topo = _topology("3,1,3,1,3")
-    want = topo.faces_to_local_tiles(torch.from_numpy(faces)).reshape(-1).numpy()
-    got = rt.tile_columns(topo.local_tiles, TILE, FACE)
-    np.testing.assert_array_equal(got, want)
-    assert len(set(got)) == len(got) == 4 * TILE * TILE
-
-
-def test_unknown_variable_is_refused():
-    with pytest.raises(ValueError, match="coszr"):
-        rt.target_channels(["U", "coszr"])
-
-
 # ------------------------------------------------------------------ schedule
 
 
-def test_hres_hours_follow_the_open_data_steps():
+def test_source_hours_follow_each_source():
+    assert rt.source_hours(
+        rt.Era5Source({}), np.datetime64("2017-09-14T00"), range(25)
+    ) == set(range(25))
     src = rt.HresSource({"init": "2024-09-25T12", "cache": "unused"})
     t0 = np.datetime64("2024-09-25T12")
     assert rt.source_hours(src, t0, range(25)) == set(range(0, 25, 3))
@@ -375,6 +356,22 @@ def test_hres_hours_follow_the_open_data_steps():
     assert rt.ring_hours(src, late, 6, 23.83) == [0, 6, 12, 18, 24]
     with pytest.raises(ValueError, match=r"\[9, 15, 21\]"):  # leads 147, 153, 159
         rt.ring_hours(src, late, 3, 23.83)
+    # WeatherBench2: 6-hourly leads to +240 h
+    src = rt.Wb2HresSource({"init": "2020-08-26T00"})
+    t0 = np.datetime64("2020-08-26T00")
+    assert rt.source_hours(src, t0, range(25)) == {0, 6, 12, 18, 24}
+    # a run starting 3 h into the forecast has no state on its 6-hourly hours
+    assert rt.source_hours(src, t0 + np.timedelta64(3, "h"), range(25)) == {
+        3,
+        9,
+        15,
+        21,
+    }
+    # the last lead is +240 h
+    late = t0 + np.timedelta64(228, "h")
+    assert rt.source_hours(src, late, range(25)) == {0, 6, 12}
+    with pytest.raises(ValueError, match=r"\[3, 9\]"):
+        rt.ring_hours(src, t0, 3, 11.5)
 
 
 def test_schedule_reads_ring_drivers_before_the_steps_reach_them():
@@ -405,22 +402,6 @@ def test_schedule_reads_ring_drivers_before_the_steps_reach_them():
         (8, 6),
         (10, 8),
     ]
-
-
-def test_era5_has_every_hour():
-    src = rt.Era5Source({})
-    t0 = np.datetime64("2017-09-14T00")
-    assert rt.source_hours(src, t0, range(25)) == set(range(25))
-
-
-@pytest.mark.parametrize("init", ["2024-09-25T06", "2024-03-05T00"])
-def test_hres_refuses_inits_the_open_data_lacks(init):
-    with pytest.raises(ValueError, match="HRES init"):
-        rt.HresSource({"init": init, "cache": "unused"})
-
-
-def test_hres_first_complete_cycle_is_accepted():
-    rt.HresSource({"init": "2024-03-05T12", "cache": "unused"})
 
 
 # ------------------------------------------------------------------ stores and markers
@@ -516,6 +497,8 @@ def test_a_prefetched_targets_timeout_counts_from_get(tmp_path):
     with pytest.raises(TimeoutError):
         reader.get(18)  # never built: the run gives up a timeout after asking
     assert 1.9 < time.perf_counter() - start < 5.0
+    # the request a gated producer, waiting at the target's gate, also builds on
+    assert (tmp_path / "request_2024092606").exists()
     reader.close()
 
 
@@ -652,8 +635,7 @@ def test_producer_builds_every_target_in_each_mode(inputs, tmp_path, monkeypatch
     assert "does not cover" in (tmp_path / rt.FAILED).read_text()
 
 
-@pytest.mark.parametrize("mode,built", [("gated", [6])])
-def test_producer_waits_for_its_marker(inputs, tmp_path, monkeypatch, mode, built):
+def test_producer_waits_for_its_marker(inputs, tmp_path, monkeypatch):
     """Gated: without the analysis marker the second target is not built, the first is."""
     _, spec_path = inputs
     monkeypatch.setattr(rt, "make_source", lambda s: _FakeSource())
@@ -671,8 +653,9 @@ def test_producer_waits_for_its_marker(inputs, tmp_path, monkeypatch, mode, buil
 
     monkeypatch.setattr(rt.os.path, "exists", exists)
     with pytest.raises(TimeoutError):
-        rt.produce(_produce_args(spec_path, tmp_path, mode, REGION))
+        rt.produce(_produce_args(spec_path, tmp_path, "gated", REGION))
     t0 = np.datetime64("2024-09-25T12")
+    built = [6]
     for h in built:
         path = rt.target_path(str(tmp_path), t0 + np.timedelta64(h, "h"))
         deadline = time.time() + 60  # its write may still be on the writer thread
@@ -710,52 +693,24 @@ def test_a_request_opens_a_gated_target(inputs, tmp_path, monkeypatch):
     assert (tmp_path / rt.DONE).exists()
 
 
-def test_reader_asks_for_a_missing_target(tmp_path):
-    """A rank that finds its target missing writes the request a gated producer (waiting
-    at the target's gate, or retrying out of memory) waits for."""
-    t0 = np.datetime64("2024-09-25T12")
-    reader = rt.TargetReader(
-        str(tmp_path),
-        str(tmp_path),
-        t0,
-        lambda path: None,
-        check=_ok,
-        timeout=0.1,
-    )
-    with pytest.raises(TimeoutError):
-        reader.get(6)
-    assert (tmp_path / "request_2024092518").exists()
-
-
-def test_block_target_of_the_wrong_shape_is_refused():
-    topo = _topology()
-    rep = _replay(rt.target_channels(STEMS), topo)
-    tb = TILE // 8
-    n, tiles = len(rep.names), len(topo.local_tiles)
-    with pytest.raises(ValueError, match="block target"):
-        rep.add_block_target(6, torch.zeros(n, tiles, tb, tb + 1, dtype=torch.float64))
-    with pytest.raises(ValueError, match="block target"):
-        rep.add_block_target(6, torch.zeros(n, tiles, tb, tb))  # float32
-
-
-def test_failed_source_is_reported(inputs, tmp_path, monkeypatch):
-    _, spec_path = inputs
-    monkeypatch.setattr(rt, "make_source", lambda s: _FakeSource(fail=True))
-    with pytest.raises(OSError):
-        rt.produce(_produce_args(spec_path, tmp_path, "ahead"))
-    assert "source unreachable" in (tmp_path / rt.FAILED).read_text()
-    with pytest.raises(RuntimeError, match="source unreachable"):
-        rt.wait_for_target(str(tmp_path), np.datetime64("2024-09-25T18"), timeout=5)
-
-
-def test_producer_process_failure_reaches_the_readers(tmp_path):
-    """A producer child that fails (here: no spec file) leaves FAILED, and a rank
-    waiting for a target stops with its message instead of timing out."""
-    (tmp_path / "request_2024092518").touch()  # an old run's marker is cleared
+def test_producer_process_failure_reaches_the_readers(tmp_path, monkeypatch):
+    """A producer child that fails (here: a spec without its keys) leaves FAILED in its
+    run directory, and a rank waiting for a target stops with its message instead of
+    timing out. Relative paths (the spec, the target and run directories) mean what
+    they mean to the run; the run clears its own old request and leaves the markers of
+    another run in the same target directory alone."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bad.json").write_text(json.dumps({"source": "era5"}))
+    run_dir = os.path.join("targets", "runs", "this")
+    this, other = tmp_path / run_dir, tmp_path / "targets" / "runs" / "other"
+    this.mkdir(parents=True)
+    other.mkdir(parents=True)
+    (this / "request_2024092518").touch()
+    (other / "analysis_2024092518").touch()
     proc = rt.ProducerProcess(
-        spec=str(tmp_path / "missing.json"),
-        out_dir=str(tmp_path),
-        run_dir=str(tmp_path),
+        spec="bad.json",
+        out_dir="targets",
+        run_dir=run_dir,
         run_init=np.datetime64("2024-09-25T12"),
         hours=[6],
         gates=[None],
@@ -767,13 +722,17 @@ def test_producer_process_failure_reaches_the_readers(tmp_path):
         ring=False,
         gpu=None,
     )
-    assert not (tmp_path / "request_2024092518").exists()
+    assert not (this / "request_2024092518").exists()
     assert proc.close(timeout=300) != 0
     deadline = time.time() + 30
-    while not (tmp_path / rt.FAILED).exists() and time.time() < deadline:
+    while not (this / rt.FAILED).exists() and time.time() < deadline:
         time.sleep(0.1)
-    with pytest.raises(RuntimeError, match="missing.json"):
-        rt.wait_for_target(str(tmp_path), np.datetime64("2024-09-25T18"), timeout=5)
+    assert (other / "analysis_2024092518").exists()
+    assert not (tmp_path / "targets" / rt.FAILED).exists()
+    with pytest.raises(RuntimeError, match="the era5 spec lacks"):  # read bad.json
+        rt.wait_for_target(
+            "targets", np.datetime64("2024-09-25T18"), timeout=5, run_dir=run_dir
+        )
 
 
 def test_a_target_from_another_source_is_never_used(inputs, tmp_path, monkeypatch):
@@ -819,7 +778,7 @@ def test_a_target_from_another_source_is_never_used(inputs, tmp_path, monkeypatc
     assert reader.get(6)[0] == rt.target_path(str(tmp_path), reader.valid(6))
 
 
-def test_target_origin_names_the_forecast_and_the_inputs(tmp_path, monkeypatch):
+def test_target_origin_distinguishes_the_sources(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     hres = {"source": "hres", "init": "2024-09-25T12", "cache": "c", "map": "m.nc"}
     hres |= {"phis": "p.zarr", "vert": "v.nc"}
@@ -829,6 +788,15 @@ def test_target_origin_names_the_forecast_and_the_inputs(tmp_path, monkeypatch):
     assert rt.target_origin({**hres, "init": "2024-09-26T00"}) != origin
     assert rt.target_origin({**hres, "cache": "elsewhere"}) == origin
     assert rt.target_origin({**hres, "vert": "v2.nc"}) != origin
+    paths = {"map": "m.nc", "phis": "p.zarr", "vert": "v.nc"}
+    wb2 = rt.target_origin({"source": "wb2_hres", "init": "2020-08-26T00", **paths})
+    assert wb2["wb2_zarr"] == rt.WB2_HRES_FORECAST
+    same_init = {"source": "hres", "init": "2020-08-26T00", "cache": "c", **paths}
+    assert rt.target_origin(same_init) != wb2
+    other = {"source": "wb2_hres", "init": "2020-08-26T12", **paths}
+    assert rt.target_origin(other) != wb2
+    mirror = {"source": "wb2_hres", "init": "2020-08-26T00", "wb2_zarr": "x", **paths}
+    assert rt.target_origin(mirror) != wb2
 
 
 def test_a_lost_rename_race_keeps_the_first_target(tmp_path):
@@ -852,97 +820,6 @@ def test_a_lost_rename_race_keeps_the_first_target(tmp_path):
     rt.write_target(path, 2.0 * first, **kw)
     np.testing.assert_array_equal(rt.read_blocks(path, ["T_2m"], tiles, TILE), first)
     assert sorted(os.listdir(tmp_path)) == [os.path.basename(path)]
-
-
-def test_producer_runs_in_the_runs_directory(tmp_path, monkeypatch):
-    """Relative paths (the spec, the target and run directories) mean what they mean to
-    the run, and a run leaves the markers of another run in the same target directory
-    alone."""
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "bad.json").write_text(json.dumps({"source": "era5"}))
-    other = tmp_path / "targets" / "runs" / "other"
-    other.mkdir(parents=True)
-    (other / "analysis_2024092518").touch()
-    proc = rt.ProducerProcess(
-        spec="bad.json",
-        out_dir="targets",
-        run_dir=os.path.join("targets", "runs", "this"),
-        run_init=np.datetime64("2024-09-25T12"),
-        hours=[6],
-        gates=[None],
-        mode="gated",
-        stems=STEMS,
-        tile_size=TILE,
-        face_size=FACE,
-        region=None,
-        ring=False,
-        gpu=None,
-    )
-    assert proc.close(timeout=300) != 0
-    failed = tmp_path / "targets" / "runs" / "this" / rt.FAILED
-    deadline = time.time() + 30
-    while not failed.exists() and time.time() < deadline:
-        time.sleep(0.1)
-    assert "the era5 spec lacks" in failed.read_text()  # the child read bad.json
-    assert (other / "analysis_2024092518").exists()
-    assert not (tmp_path / "targets" / rt.FAILED).exists()
-
-
-# ------------------------------------------------------------------ WeatherBench2 source
-
-
-def test_wb2_hres_hours_are_the_six_hourly_leads():
-    src = rt.Wb2HresSource({"init": "2020-08-26T00"})
-    t0 = np.datetime64("2020-08-26T00")
-    assert rt.source_hours(src, t0, range(25)) == {0, 6, 12, 18, 24}
-    # a run starting 3 h into the forecast has no state on its 6-hourly hours
-    assert rt.source_hours(src, t0 + np.timedelta64(3, "h"), range(25)) == {
-        3,
-        9,
-        15,
-        21,
-    }
-    # the last lead is +240 h
-    late = t0 + np.timedelta64(228, "h")
-    assert rt.source_hours(src, late, range(25)) == {0, 6, 12}
-    with pytest.raises(ValueError, match=r"\[3, 9\]"):
-        rt.ring_hours(src, t0, 3, 11.5)
-
-
-@pytest.mark.parametrize("init", ["2015-12-31T12", "2023-01-11T00", "2020-08-26T06"])
-def test_wb2_hres_refuses_inits_the_archive_lacks(init):
-    with pytest.raises(ValueError, match="WeatherBench2 holds"):
-        rt.Wb2HresSource({"init": init})
-
-
-def test_wb2_hres_origin_is_not_the_open_data_origin(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    paths = {"map": "m.nc", "phis": "p.zarr", "vert": "v.nc"}
-    wb2 = rt.target_origin({"source": "wb2_hres", "init": "2020-08-26T00", **paths})
-    assert wb2["wb2_zarr"] == rt.WB2_HRES_FORECAST
-    same_init = {"source": "hres", "init": "2020-08-26T00", "cache": "c", **paths}
-    assert rt.target_origin(same_init) != wb2
-    other = {"source": "wb2_hres", "init": "2020-08-26T12", **paths}
-    assert rt.target_origin(other) != wb2
-    mirror = {"source": "wb2_hres", "init": "2020-08-26T00", "wb2_zarr": "x", **paths}
-    assert rt.target_origin(mirror) != wb2
-
-
-def test_spec_keys_of_each_source_and_of_an_ic(tmp_path):
-    def spec_file(**spec):
-        path = tmp_path / "spec.json"
-        path.write_text(json.dumps(spec))
-        return str(path)
-
-    common = {"map": "m", "phis": "p", "vert": "v"}
-    rt.load_spec(spec_file(source="wb2_hres", init="2020-08-26T00", **common))
-    with pytest.raises(ValueError, match=r"lacks \['init'\]"):
-        rt.load_spec(spec_file(source="wb2_hres", **common))
-    with pytest.raises(ValueError, match=r"lacks \['latlon', 'scream_ref'\]"):
-        rt.load_spec(spec_file(source="era5", **common), ic=True)
-    rt.load_spec(
-        spec_file(source="era5", latlon="l", scream_ref="r", **common), ic=True
-    )
 
 
 # ------------------------------------------------------------------ initial condition

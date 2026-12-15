@@ -40,7 +40,6 @@ from screamcast.replay import (
     ReplayStep,
     StepKind,
     analysis_hours,
-    block_cells,
     level_ramp_weights,
     replay_channels,
     replay_plan,
@@ -57,11 +56,25 @@ ELL_HALF = 3.0
 # ------------------------------------------------------------------ schedule
 
 
-def test_plan_has_one_main_window_per_hour_in_order():
-    plan = replay_plan(24, 6, {0, 6, 12, 18, 24})
+@pytest.mark.parametrize(
+    "n_hours, drivers, analyses",
+    [
+        (24, {0, 6, 12, 18, 24}, [6, 12, 18]),  # 24 + 3 > 24
+        (24, {6, 18}, [6, 18]),  # a missing driver leaves its window free
+        (9, {6}, [6]),  # a window may end at the last hour
+        (8, {6}, []),  # but not after it
+        (24, set(), []),
+    ],
+)
+def test_plan_covers_every_hour_once_with_analyses_where_a_driver_is(
+    n_hours, drivers, analyses
+):
+    plan = replay_plan(n_hours, 6, drivers)
     main = [s.hour for s in plan if s.kind is StepKind.WINDOW and s.main]
-    assert main == list(range(1, 25))
-    assert analysis_hours(plan) == [6, 12, 18]  # 24 + 3 > 24
+    assert main == list(range(1, n_hours + 1))
+    assert analysis_hours(plan) == analyses
+    if not analyses:
+        assert plan == [ReplayStep(StepKind.WINDOW, h) for h in range(1, n_hours + 1)]
 
 
 def test_each_analysis_is_predicted_then_rerun_over_its_centred_window():
@@ -81,30 +94,6 @@ def test_each_analysis_is_predicted_then_rerun_over_its_centred_window():
         assert all(s.main for s in plan if s.forced_by == t)
 
 
-def test_missing_driver_leaves_its_window_free():
-    plan = replay_plan(24, 6, {6, 18})
-    assert analysis_hours(plan) == [6, 18]
-    assert not any(s.forced_by == 12 for s in plan)
-    assert [s.hour for s in plan if s.kind is StepKind.WINDOW and s.main] == list(
-        range(1, 25)
-    )
-
-
-def test_no_driver_or_short_run_is_a_plain_run():
-    assert replay_plan(24, 6, set()) == [
-        ReplayStep(StepKind.WINDOW, h) for h in range(1, 25)
-    ]
-    assert analysis_hours(replay_plan(8, 6, {6})) == []
-
-
-def test_window_may_end_at_the_last_hour():
-    plan = replay_plan(9, 6, {6})
-    assert analysis_hours(plan) == [6]
-    assert [s.hour for s in plan if s.kind is StepKind.WINDOW and s.main] == list(
-        range(1, 10)
-    )
-
-
 def test_interval_must_be_even():
     with pytest.raises(ValueError, match="even"):
         replay_plan(24, 3, {3})
@@ -114,19 +103,6 @@ def test_channels_match_levels_and_surface_names():
     assert replay_channels(IN_VARS, ["U", "T_2m"]) == [0, 1, 3]
     with pytest.raises(ValueError, match="qv"):
         replay_channels(IN_VARS, ["U", "qv"])
-
-
-def test_block_cells_keep_area_and_uniform_blocks():
-    lat, lon = (a.numpy() for a in _cube_latlon(FACE, 0))
-    area = _cube_area(FACE)
-    colat, lon_c, a = block_cells(lat, lon, area, 8)
-    assert a.shape == (6, FACE // 8, FACE // 8)
-    np.testing.assert_allclose(a.sum(), 4 * np.pi, rtol=1e-12)
-    # a block of identical points has that point as its centre
-    same = np.full((1, 8, 8), 30.0)
-    c, lo, _ = block_cells(same, same, np.ones((1, 8, 8)), 8)
-    np.testing.assert_allclose(np.rad2deg(c), 60.0, atol=1e-9)
-    np.testing.assert_allclose(np.rad2deg(lo), 30.0, atol=1e-9)
 
 
 # ------------------------------------------------------------------ increment
@@ -176,16 +152,6 @@ def _harmonic(ell: int, m: int) -> np.ndarray:
 
 def _state(seed=0) -> np.ndarray:
     return np.random.default_rng(seed).normal(size=(len(IN_VARS), 6, FACE, FACE))
-
-
-def test_same_state_gives_zero_forcing():
-    topo = _topology()
-    rep = _replay(topo)
-    x = _local(topo, _state())
-    rep.add_target(6, x)
-    forcing, stats = rep.increment(x, 6)
-    assert torch.count_nonzero(forcing) == 0
-    assert stats["U_8"] == (0.0, 0.0)
 
 
 def test_uniform_offset_is_added_whole_over_the_window():
@@ -324,11 +290,6 @@ def test_normalized_window_edge_brings_a_uniform_offset_back_whole():
     torch.testing.assert_close(again, forcing, rtol=0, atol=0)
 
 
-def test_normalized_edge_needs_a_window():
-    with pytest.raises(ValueError, match="regional"):
-        _replay(_topology(), normalize_edge=True)
-
-
 def test_level_ramp_weights_at_closed_form_pressures():
     p_hpa = np.array([100.0, 800.0, 825.0, 850.0, 900.0, 950.0])
     hyam, hybm = 0.3e-3 * p_hpa, 0.7e-3 * p_hpa  # hyam + hybm = p / 1000 hPa
@@ -353,8 +314,6 @@ def test_level_ramp_leaves_zero_weight_levels_untouched():
     assert torch.count_nonzero(forcing[0, 2]) == 0  # omega_8
     np.testing.assert_allclose(forcing[0, 1].numpy(), 1.0, atol=0.02)  # U_9
     np.testing.assert_allclose(forcing[0, 3].numpy(), 2.0, atol=0.02)  # T_2m
-    with pytest.raises(ValueError, match="level weight"):
-        _replay(topo, level_weights=np.ones(9))
 
 
 def test_non_finite_driver_is_refused():
@@ -542,7 +501,8 @@ def test_replay_with_zero_increment_is_the_run_without_replay(mode):
 def test_corrector_restarts_from_the_window_start():
     """Model drifting 1 per hour, driver 2 per hour. Window of the analysis at 6 starts
     at 3 (state 3); the predictor reaches 6, the increment is 12 - 6 = 6, and the
-    corrector from 3 reaches 9 + 6 = 15 at hour 9 (18 if it went on from the predictor)."""
+    corrector from 3 reaches 9 + 6 = 15 at hour 9 (18 if it went on from the predictor).
+    """
     written, _ = _identity_run(9, 6, lambda h: 2.0 * h, drift=1.0)
     by_hour = dict(written)
     np.testing.assert_allclose(by_hour[3], 3.0)

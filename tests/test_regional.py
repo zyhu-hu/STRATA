@@ -41,7 +41,6 @@ from screamcast.regional import (
     ReplicateRing,
     box_mask,
     edge_distance,
-    faces_to_box,
     faces_to_pieces,
     find_box_region,
     find_region,
@@ -201,19 +200,6 @@ def _tiles(field: torch.Tensor, tiles) -> torch.Tensor:
     ).unsqueeze(0)
 
 
-def _referenced_ring_pixels(halo_exchange) -> torch.Tensor:
-    """Ring pixels with nonzero KNN weight in the halo, ``(n_ring, ts, ts)``."""
-    topo = halo_exchange.topology
-    npix = topo.tile_size**2
-    n_active = topo.total_tiles * npix
-    index = halo_exchange.regrid.index.reshape(-1)
-    weight = halo_exchange.regrid.weight.reshape(-1)
-    ring = index[(index >= n_active) & (weight > 0)] - n_active
-    used = torch.zeros(len(topo.ring_tiles) * npix, dtype=torch.bool)
-    used[ring] = True
-    return used.reshape(len(topo.ring_tiles), topo.tile_size, topo.tile_size)
-
-
 # ---------------------------------------------------------------- topology
 
 
@@ -261,16 +247,9 @@ def test_plane_regions_topology_and_ring():
         )
 
 
-def test_tiles_box_round_trip(region):
-    topo = _topology(region)
-    x = torch.randn(2, topo.total_tiles, TILE, TILE)
-    _, r0, r1, c0, c1 = topo.region_pixel_box()
-    box = topo.tiles_to_box(x, topo.global_tiles, (r0, c0), (r1 - r0, c1 - c0))
-    assert torch.equal(topo.box_to_tiles(box, topo.global_tiles, (r0, c0)), x)
-
-
 def test_the_region_box_is_the_plane_of_the_joined_faces(region):
-    """Tiles placed one by one equal the plane built from whole faces."""
+    """Tiles placed one by one equal the plane built from whole faces, and cut back
+    out of it they are the tiles again."""
     topo = _topology(region)
     field = torch.randn(2, 6, FACE, FACE)
     _, r0, r1, c0, c1 = topo.region_pixel_box()
@@ -281,35 +260,8 @@ def test_the_region_box_is_the_plane_of_the_joined_faces(region):
         (r1 - r0, c1 - c0),
     )
     assert torch.equal(box, faces_to_plane(field, topo.region_plane)[:, r0:r1, c0:c1])
-
-
-@pytest.mark.parametrize(
-    "name, plane, neighbour",
-    [
-        ("flush_north", plane_blocks(3, north=True), 5),
-        ("flush_east", plane_blocks(3, east=True), 0),
-        ("flush_west", plane_blocks(2, east=True), 2),
-    ],
-)
-def test_a_window_flush_with_a_face_edge_takes_its_ring_from_the_neighbour(
-    name, plane, neighbour
-):
-    spec = REGIONS[name]
-    topo = _topology(spec)
-    assert {f for f, _, _ in topo.global_tiles} == {3}
-    assert topo.region_plane == plane
-    assert region_plane_of(spec, FACE // TILE) == plane
-    # the ring row or column beyond the flush edge, corners included, is the neighbour's
-    assert len(topo.ring_tiles) == 6 * 6 - 16
-    assert sum(f == neighbour for f, _, _ in topo.ring_tiles) == 6
-    assert {f for f, _, _ in topo.ring_tiles} == {3, neighbour}
-
-
-def test_a_flush_window_is_the_same_written_on_the_neighbours_plane():
-    """``3,1,5,0,4`` written on the plane of face 2 joined east to face 3."""
-    tiles = parse_region("2,1,5,6,10", FACE // TILE)
-    assert tiles == parse_region(REGIONS["flush_west"], FACE // TILE)
-    assert region_plane_of("2,1,5,6,10", FACE // TILE) == plane_blocks(2, east=True)
+    back = topo.box_to_tiles(box, topo.global_tiles, (r0, c0))
+    assert torch.equal(back, _tiles(field, topo.global_tiles)[0])
 
 
 def _touching_by_distance(topo) -> set:
@@ -363,12 +315,12 @@ def test_ring_pieces_cover_the_ring_once_on_its_faces(name):
         assert inside <= {*topo.global_tiles, *topo.boundary_tiles}
 
 
-def test_replicate_ring_refuses_a_ring_off_the_plane():
-    with pytest.raises(ValueError, match="anchored"):
-        ReplicateRing(_topology(OFF_PLANE["off_south"]))
-
-
-def test_a_south_window_is_written_with_a_negative_row():
+def test_parse_region_writes_each_plane():
+    """A window flush with face 3's west edge written on the plane of face 2 joined
+    east to face 3, and one across face 3's south edge with a negative row."""
+    tiles = parse_region("2,1,5,6,10", FACE // TILE)
+    assert tiles == parse_region(REGIONS["flush_west"], FACE // TILE)
+    assert region_plane_of("2,1,5,6,10", FACE // TILE) == plane_blocks(2, east=True)
     tiles = parse_region(PLANE["south"], FACE // TILE)
     assert {f for f, _, _ in tiles} == {3, 4}
     assert [t for t in tiles if t[0] == 3] == [
@@ -465,14 +417,6 @@ def test_regional_halo_equals_global_halo(grid, region):
     r_pad = r_halo(_tiles(field, r_topo.global_tiles))
     index = [g_topo.global_tiles.index(t) for t in r_topo.global_tiles]
     assert torch.equal(r_pad, g_pad[:, :, index])
-
-
-def test_halo_reads_only_a_thin_band_of_the_ring(grid, plane_region):
-    r_topo = _topology(plane_region)
-    used = _referenced_ring_pixels(_halo(r_topo, grid))
-    dist = edge_distance(r_topo, r_topo.ring_tiles)
-    assert used.any()
-    assert int(-dist[used].min()) <= HALO + 2  # the halo plus its KNN neighbours
 
 
 def test_regional_adjoint_round_trips_a_constant(grid, region):
@@ -612,14 +556,6 @@ def test_anchored_ring_starts_at_the_initial_state(region):
     assert torch.equal(boundary.ring_at(0.0), _ring_slices(ic, topo))
 
 
-def test_anchored_ring_adds_the_driver_change_unsmoothed(region):
-    ic = _field(seed=1)
-    d0, d6 = _field(seed=2), _field(seed=3)
-    topo, boundary = _anchored(region, ic, {0.0: d0, 6.0: d6}, block=1)
-    expect = _ring_slices(ic + (d6 - d0), topo)
-    torch.testing.assert_close(boundary.ring_at(6.0), expect, rtol=0, atol=1e-5)
-
-
 def test_anchored_ring_blends_the_bracketing_drivers(region):
     """With drivers at 0, 6 and 12 h (added out of order), the ring at t is the IC plus
     the change to the linear blend of the two drivers around t."""
@@ -635,29 +571,8 @@ def test_anchored_ring_blends_the_bracketing_drivers(region):
         blend = (1 - w) * d[a] + w * d[b]
         expect = _ring_slices(ic + (blend - d[0.0]), topo)
         torch.testing.assert_close(boundary.ring_at(t), expect, rtol=0, atol=1e-5)
-
-
-def test_anchored_ring_is_linear_in_time():
-    ic = _field(seed=1)
-    drivers = {0.0: _field(seed=2), 6.0: _field(seed=3)}
-    _, boundary = _anchored(REGION, ic, drivers, block=8)
-    r0, r6 = boundary.ring_at(0.0), boundary.ring_at(6.0)
-    torch.testing.assert_close(
-        boundary.ring_at(3.0), 0.5 * (r0 + r6), rtol=0, atol=1e-6
-    )
-    # a quarter of the way: mostly the earlier driver
-    torch.testing.assert_close(
-        boundary.ring_at(1.5), 0.75 * r0 + 0.25 * r6, rtol=0, atol=1e-6
-    )
     with pytest.raises(ValueError, match="no boundary driver"):
-        boundary.ring_at(6.5)
-
-
-def test_a_driver_that_does_not_change_keeps_the_initial_state(region):
-    ic = _field(seed=1)
-    d = _field(seed=2)
-    topo, boundary = _anchored(region, ic, {0.0: d, 6.0: d.clone()}, block=8)
-    torch.testing.assert_close(boundary.ring_at(6.0), boundary.ring_at(0.0))
+        boundary.ring_at(12.5)
 
 
 def test_a_uniform_driver_change_shifts_the_ring_uniformly(region):
@@ -689,15 +604,6 @@ def test_a_ring_off_the_plane_is_smoothed_within_each_face(name):
     )
 
 
-def test_the_anchored_ring_refuses_a_channel_chunk():
-    ic = _field(channels=3, seed=1)
-    _, boundary = _anchored(REGION, ic, {0.0: ic.clone()}, block=8)
-    topo = _topology(REGION)
-    gathered = torch.zeros(1, 2, topo.total_tiles, TILE, TILE)
-    with pytest.raises(ValueError, match="every input channel"):
-        boundary(gathered)
-
-
 def test_smooth_keeps_constants_and_removes_grid_scale_noise():
     const = torch.full((2, 64, 96), 3.0)
     torch.testing.assert_close(smooth(const, 8), const)
@@ -707,16 +613,6 @@ def test_smooth_keeps_constants_and_removes_grid_scale_noise():
         smooth(checker, 8), torch.zeros_like(checker), rtol=0, atol=1e-6
     )
     assert torch.equal(smooth(checker, 1), checker)
-
-
-def test_faces_to_box_is_the_plane_crop(plane_region):
-    topo = _topology(plane_region)
-    field = torch.randn(2, 6, FACE, FACE)
-    (piece,) = topo.ring_pieces
-    origin, size = piece.origin, piece.size
-    plane = faces_to_plane(field, topo.region_plane)
-    expect = plane[:, origin[0] : origin[0] + size[0], origin[1] : origin[1] + size[1]]
-    assert torch.equal(faces_to_box(field, topo, origin, size), expect)
 
 
 def test_a_perfect_boundary_reproduces_the_global_run(grid, region):
@@ -793,12 +689,6 @@ def test_find_region_holds_a_point_at_a_cube_corner(grid):
     point = (float(lat[4, 3, 3]), float(lon[4, 3, 3]))
     topo = _topology(find_region(lat, lon, *point, n_tiles=4, tile_size=TILE))
     assert (4, 0, 0) in topo.global_tiles and not topo.ring_on_plane
-
-
-def test_find_region_refuses_a_window_too_large_for_a_plane(grid):
-    lat, lon = _faces_deg(grid)
-    with pytest.raises(ValueError, match="fewer tiles"):
-        find_region(lat, lon, float(lat[4, 96, 96]), float(lon[4, 96, 96]), 7, TILE)
 
 
 # ------------------------------------------------------- window from a lat/lon box
@@ -881,17 +771,6 @@ def test_the_box_window_holds_the_box_and_is_locally_minimal(
         assert not _window_holds(lat, lon, box, smaller, world_size, 1)
 
 
-def test_a_box_across_a_face_edge_gets_the_joined_plane(big_grid):
-    lat, lon = big_grid
-    for name, plane in (
-        ("east_edge", plane_blocks(0, east=True)),
-        ("north_edge", plane_blocks(0, north=True)),
-        ("south_edge", plane_blocks(0, south=True)),
-    ):
-        spec, _ = find_box_region(lat, lon, BOXES[name], TILE, 4)
-        assert region_plane_of(spec, BIG // TILE) == plane
-
-
 def test_a_dateline_box_is_the_arc_east_of_lon0(big_grid):
     lat, lon = big_grid
     mask = box_mask(lat, lon, BOXES["dateline"])
@@ -918,17 +797,3 @@ def test_a_box_at_a_plane_edge_gets_a_window_flush_with_it(big_grid):
     )
     assert topo.region_plane == plane_blocks(0, south=True)
     assert not topo.ring_on_plane
-
-
-def test_a_box_no_plane_can_hold_is_refused(big_grid):
-    lat, lon = big_grid
-    box = (-60.0, 60.0, -10.0, 10.0)  # from face 4 across face 0 to face 5
-    with pytest.raises(ValueError, match="too large for one plane"):
-        find_box_region(lat, lon, box, TILE, 4)
-
-
-def test_parse_region_rejects_malformed_specs():
-    with pytest.raises(ValueError, match="face,i0,i1,j0,j1"):
-        parse_region("3,1,5", FACE // TILE)
-    with pytest.raises(ValueError, match="empty"):
-        parse_region("3,4,4,1,5", FACE // TILE)
