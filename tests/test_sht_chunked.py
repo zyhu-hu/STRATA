@@ -17,7 +17,7 @@ import pytest
 import scipy.special
 import torch
 
-from screamcast.sht_lowpass import (
+from screamcast.sht_chunked import (
     gaussian_gain,
     gaussian_lmax,
     mode_degree,

@@ -45,7 +45,7 @@ from screamcast.replay import (
     replay_plan,
     run_with_replay,
 )
-from screamcast.sht_lowpass import gaussian_gain, gaussian_lmax
+from screamcast.sht_chunked import gaussian_gain, gaussian_lmax
 from tests.test_regional import _cube_area, _cube_latlon
 
 FACE, TILE = 96, 32

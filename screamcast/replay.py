@@ -49,7 +49,7 @@ import numpy as np
 import torch
 
 from screamcast.distributed_halo import TileTopology
-from screamcast.sht_lowpass import (
+from screamcast.sht_chunked import (
     gaussian_gain,
     gaussian_lmax,
     sh_analysis,

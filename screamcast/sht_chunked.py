@@ -12,7 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Spherical-harmonic low-pass on scattered points, for large-scale increments.
+"""Spherical-harmonic transforms evaluated in chunks, on scattered points (the replay
+increment's low-pass).
 
 Real orthonormal spherical harmonics up to degree ``lmax`` are evaluated on the fly in
 chunks of points (float64 Legendre recursion, float32 basis), so the transforms work on
