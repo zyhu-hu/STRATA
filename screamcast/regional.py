@@ -17,19 +17,15 @@
 A regional run predicts only the tiles of a ``RegionalTileTopology``: a rectangle of
 tiles inside one cube face. The halo of the tiles at the window edge reads the
 *boundary tiles*, the one-tile frame around the window on the same face. Their values
-come from a boundary source:
-
-- ``AnchoredBoundary``: the initial state plus the change of a driver since the start,
-  ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of states on
-  the SCREAM grid at known valid times (for example ECMWF HRES forecasts built with
-  ``scripts/ace/build_hres_forecast_stores.py``); ``smooth`` is an ``n x n`` block mean
-  followed by bilinear upsampling over the window and its boundary tiles, so only the driver's
-  large-scale evolution enters. At ``t0`` the boundary tiles hold the initial state, so the window
-  starts without a jump at its edge, and terrain-locked fine structure of the initial
-  state (surface pressure over orography, 2 m temperature) is kept. Inside the window
-  STRATA runs freely.
-- ``ReplicateBoundary``: the window's own edge pixels extended outward. No outside
-  information enters; useful as a baseline.
+come from ``AnchoredBoundary``: the initial state plus the change of a driver since the
+start, ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of
+states on the SCREAM grid at known valid times (for example ECMWF HRES forecasts built
+with ``scripts/ace/build_hres_forecast_stores.py``); ``smooth`` is an ``n x n`` block
+mean followed by bilinear upsampling over the window and its boundary tiles, so only
+the driver's large-scale evolution enters. At ``t0`` the boundary tiles hold the initial
+state, so the window starts without a jump at its edge, and terrain-locked fine
+structure of the initial state (surface pressure over orography, 2 m temperature) is
+kept. Inside the window STRATA runs freely.
 """
 
 from __future__ import annotations
@@ -52,23 +48,6 @@ def smooth(box: torch.Tensor, n: int) -> torch.Tensor:
     coarse = F.avg_pool2d(box.reshape(-1, 1, H, W).double(), n)
     fine = F.interpolate(coarse, scale_factor=n, mode="bilinear", align_corners=False)
     return fine.to(box.dtype).reshape(*lead, H, W)
-
-
-class ReplicateBoundary:
-    """Boundary source that extends the window's edge pixels outward (free boundary)."""
-
-    def __init__(self, topology: RegionalTileTopology) -> None:
-        self.topology = topology
-
-    def __call__(self, gathered: torch.Tensor) -> torch.Tensor:
-        topo = self.topology
-        _, r0, r1, c0, c1 = topo.region_pixel_box()
-        H, W, ts = r1 - r0, c1 - c0, topo.tile_size
-        box = topo.tiles_to_box(gathered, topo.global_tiles, (r0, c0), (H, W))
-        lead = box.shape[:-2]
-        padded = F.pad(box.reshape(-1, 1, H, W), (ts, ts, ts, ts), mode="replicate")
-        padded = padded.reshape(*lead, H + 2 * ts, W + 2 * ts)
-        return topo.box_to_tiles(padded, topo.boundary_tiles, (r0 - ts, c0 - ts))
 
 
 class AnchoredBoundary:

@@ -28,7 +28,7 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
-  --region-tiles 8,8 --region-boundary anchored \
+  --region-tiles 8,8 \
   ... (the other options of the README's command)
 ```
 
@@ -87,8 +87,8 @@ the window) and the rotation.
 
 ## The boundary
 
-`--region-boundary anchored` (the default) fills the boundary tiles with the initial
-state plus the large-scale change of a *driver* since the start:
+The boundary tiles hold the initial state plus the large-scale change of a *driver*
+since the start:
 
     boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))
 
@@ -110,9 +110,6 @@ state plus the large-scale change of a *driver* since the start:
 
 Inside the window STRATA runs freely unless `--replay` is set: then the window's large
 scales are also replayed to the same driver every 6 hours ([replay.md](replay.md)).
-
-`--region-boundary replicate` extends the window's own edge pixels outward instead. No
-outside information enters, so the edge drifts; use it as a baseline.
 
 The boundary tiles need every input channel in one halo call, so `--region-tiles` sets
 `--halo-channel-chunk 0`. The omega spherical-harmonic high-pass (`--sht-omega-lmax`) is

@@ -34,7 +34,7 @@ from screamcast.distributed_halo import (
     NormalizedHaloAdjoint,
     TileTopology,
 )
-from screamcast.regional import AnchoredBoundary, ReplicateBoundary, smooth
+from screamcast.regional import AnchoredBoundary, smooth
 from screamcast.regional_topology import (
     WINDOW_FACE,
     RegionalTileTopology,
@@ -314,19 +314,6 @@ def test_regional_adjoint_matches_global_away_from_the_edge(grid, size):
 
 
 # ---------------------------------------------------------------- boundary sources
-
-
-def test_replicate_boundary_extends_the_edge_pixels(size):
-    topo = _topology(size)
-    face, r0, r1, c0, c1 = topo.region_pixel_box()
-    rows = torch.arange(FACE, dtype=torch.float32)[:, None]
-    cols = torch.arange(FACE, dtype=torch.float32)[None, :]
-    inside = 1000 * rows + cols  # f = 1000 r + c on the face
-    clamped = 1000 * rows.clamp(r0, r1 - 1) + cols.clamp(c0, c1 - 1)
-    gathered = _tiles(inside.expand(2, 6, FACE, FACE), topo.global_tiles)[0]
-    values = ReplicateBoundary(topo)(gathered)
-    expect = _tiles(clamped.expand(2, 6, FACE, FACE), topo.boundary_tiles)[0]
-    assert torch.equal(values, expect)
 
 
 class _StencilModel:

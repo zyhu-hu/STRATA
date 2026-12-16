@@ -90,7 +90,7 @@ from screamcast.horizontal_regridding import (
     UnstructuredToLatLonRegridder,
 )
 from screamcast.omega_filter import low_pass
-from screamcast.regional import AnchoredBoundary, ReplicateBoundary
+from screamcast.regional import AnchoredBoundary
 from screamcast.regional_averages import (
     RegionalAverager,
     load_grid_area_face,
@@ -298,24 +298,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--region-boundary",
-        choices=["anchored", "replicate"],
-        default="anchored",
-        help=(
-            "Lateral boundary of --region-tiles. 'anchored': the initial state plus the "
-            "large-scale change of a driver since the start, "
-            "IC + (smooth(D(t)) - smooth(D(t0))), with D from --driver-stores. "
-            "'replicate': the window's own edge pixels extended outward (no "
-            "outside information)."
-        ),
-    )
-    parser.add_argument(
         "--driver-stores",
         dest="driver_stores",
         nargs="+",
         default=None,
         help=(
-            "Driver of --region-boundary anchored and of --replay: one-frame stores "
+            "Driver of the boundary tiles of --region-tiles, which hold the initial "
+            "state plus the driver's large-scale change since the start, "
+            "IC + (smooth(D(t)) - smooth(D(t0))), and of --replay: one-frame stores "
             "built by screamcast/initial_conditions/ (same layout as --ic-store), one "
             "per driver time, e.g. HRES forecast leads 0, 6, ..., 24 h "
             "(scripts/ace/build_hres_forecast_stores.py). Their initial_time "
@@ -1019,21 +1009,9 @@ def main() -> None:
             raise ValueError("--pressure-levels does not support --region-tiles yet")
         if args.boundary_block < 1:
             raise ValueError("--boundary-block must be >= 1")
-        if (
-            args.region_boundary == "replicate"
-            and args.driver_stores
-            and not args.replay
-        ):
+        if not args.driver_stores and args.ic_store is not None:
             raise ValueError(
-                "--driver-stores needs --region-boundary anchored or --replay"
-            )
-        if (
-            args.region_boundary == "anchored"
-            and not args.driver_stores
-            and args.ic_store is not None
-        ):
-            raise ValueError(
-                "--region-boundary anchored with --ic-store needs --driver-stores "
+                "--region-tiles with --ic-store needs --driver-stores "
                 "(the IC store holds one frame)"
             )
         if args.halo_channel_chunk != 0:
@@ -1113,12 +1091,11 @@ def main() -> None:
         topology = RegionalTileTopology(**topology_args, region=region)
         logger.info(
             "REGIONAL window --region-tiles %s (face, rows, cols: %s): %d tiles, "
-            "%d boundary tiles, boundary=%s",
+            "%d boundary tiles",
             args.region_tiles,
             region,
             topology.total_tiles,
             len(topology.boundary_tiles),
-            args.region_boundary,
         )
     else:
         topology = TileTopology(**topology_args)
@@ -1293,7 +1270,6 @@ def main() -> None:
         "region_tiles": args.region_tiles,
         "region": ",".join(str(v) for v in region) if regional else None,
         **rotation,
-        "region_boundary": args.region_boundary if regional else None,
         "driver_stores": list(args.driver_stores or []),
         "replay": args.replay,
         "replay_every_hours": args.replay_every_hours if args.replay else None,
@@ -1498,14 +1474,9 @@ def main() -> None:
             plev_store = zarr.open_group(plev_output_path, mode="a")
 
     dt_hours = float(model.dt / np.timedelta64(1, "h"))
-    anchored = (
-        isinstance(topology, RegionalTileTopology)
-        and args.region_boundary == "anchored"
-    )
-    needs_drivers = args.replay or anchored
     drivers = (
         resolve_drivers(args=args, t0=t0, ds=ds, n_steps=n_steps, dt_hours=dt_hours)
-        if needs_drivers
+        if args.replay or regional
         else []
     )
     replay = None
@@ -1587,29 +1558,25 @@ def main() -> None:
         )
         x0 = topology.faces_to_local_tiles(full_faces)
         coords = topology.interior_coords(in_coords, time=np.array([t0]))
-        if args.region_boundary == "anchored":
-            ic_box = topology.outer_box(full_faces[0])
-            del full_faces
-            boundary = build_anchored_boundary(
-                args=args,
-                topology=topology,
-                ic_box=ic_box,
-                drivers=drivers,
-                in_vars=list(in_coords["variable"]),
-                dt_hours=dt_hours,
-                n_steps=n_steps,
-                device=device,
-                on_driver=replay_target,
-            )
-            del ic_box
-            halo_exchange.boundary_source = boundary
+        ic_box = topology.outer_box(full_faces[0])
+        del full_faces
+        boundary = build_anchored_boundary(
+            args=args,
+            topology=topology,
+            ic_box=ic_box,
+            drivers=drivers,
+            in_vars=list(in_coords["variable"]),
+            dt_hours=dt_hours,
+            n_steps=n_steps,
+            device=device,
+            on_driver=replay_target,
+        )
+        del ic_box
+        halo_exchange.boundary_source = boundary
 
-            def before_step(step_index: int) -> None:
-                boundary.time_h = step_index * dt_hours
+        def before_step(step_index: int) -> None:
+            boundary.time_h = step_index * dt_hours
 
-        else:
-            del full_faces
-            halo_exchange.boundary_source = ReplicateBoundary(topology)
     else:
         x0, coords = fetch_local_tiles(
             ds,
