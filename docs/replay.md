@@ -144,7 +144,8 @@ wording each asks for.
 Measured on NVIDIA H100 80 GB nodes (2026-11-17) with `torch.compile`, Hurricane Helene
 replayed to the HRES forecast of 2024-09-25 12 UTC (5 driver stores, +0 to +24 h; analyses
 at +6, +12 and +18 h). The window is the earlier native-grid window `3,10,14,7,11`
-(`--region`, since removed); windows on the rotated grid have not been timed yet:
+(`--region`, since removed); on the rotated grid a replayed 4 x 4 window took
+5 min 30 s as a whole ([regional_window.md](regional_window.md#resources)):
 
 | Step | 4 x 4-tile native-grid window, 1 node (8 GPUs) | Global, 2 nodes (16 GPUs) |
 |---|---|---|

@@ -305,7 +305,8 @@ python scripts/ace/build_hres_forecast_stores.py \
 ```
 
 For a global run give `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place of
-`--center` (5 native-grid stores took about 2 minutes on one GPU with the downloads).
+`--center` (5 native-grid stores took about 2 minutes on one GPU with the downloads;
+5 `--center` stores about 2.5 minutes with the GRIB files already in `--cache`).
 `--cache` is where the GRIB files are kept; if the AWS bucket answers HTTP 503, add
 `--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
 
@@ -318,9 +319,9 @@ For a global run give `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place 
   west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The stores'
   grid is rotated so that the window sits in the middle of a cube face wherever it is.
   The window's edge is a one-tile frame of boundary tiles that follows the driver's
-  large-scale change, so a window always needs a driver (`--driver-stores`). On the
-  earlier native-grid windows 24 h took 4 to 8 minutes on one node of 8 H100 GPUs
-  (4 x 4 to 8 x 8 tiles); the rotated windows have not been timed yet.
+  large-scale change, so a window always needs a driver (`--driver-stores`). A 24 h
+  run takes about 5 minutes for a 4 x 4 window and about 6 minutes for an 8 x 4 window
+  on one node of 8 H100 GPUs, start-up included.
 
 ### 3. Free rollout or replay
 
@@ -365,8 +366,8 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   $OUTPUT
 ```
 
-A replayed 4 x 4-tile native-grid window took about 5 minutes, start-up and reading the
-stores included. For the other cells of the table, change the flags it names; on the
+A replayed 4 x 4-tile window took about 5.5 minutes, start-up and reading the stores
+included. For the other cells of the table, change the flags it names; on the
 globe use native stores, add `--sht-omega-lmax 3` and run on more GPUs (`srun --nodes=2
 --ntasks-per-node=8 python ...`). The output is laid out as in
 [Forecast output](#forecast-output), with NaN outside a window (whose regional means are

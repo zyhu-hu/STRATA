@@ -146,9 +146,20 @@ window driven by them sits at 0 N 90 W.
 
 ## Resources
 
-Not yet measured on the rotated grid. The numbers below are from the earlier native-grid
-windows (`--region face,i0,i1,j0,j1`, since removed), on one node of 8 NVIDIA H100 80 GB
-GPUs (2026-11-17), Hurricane Helene with the HRES forecast of 2024-09-25 12 UTC as the
+On the rotated grid, one node of 8 NVIDIA H100 80 GB GPUs (2026-12-16), 24 h (144
+steps) with `torch.compile`, HRES forecast stores at +0 to +24 h as drivers. Whole run:
+container start, model, halo plan, initial condition and 5 drivers, compile and steps.
+
+| Window | Free | Replayed (analyses at +6, +12, +18 h) |
+|---|---|---|
+| 4 x 4 tiles (two cases) | 4 min 48 s, 4 min 50 s | 5 min 30 s, 5 min 31 s |
+| 8 x 4 tiles | 5 min 51 s | 7 min 33 s |
+
+Building the 5 stores of one window with `--center` took 2 min 31 s on one GPU with the
+GRIB files already in `--cache`, and 2 min 42 s from WeatherBench2 (`--archive wb2`).
+
+The breakdown below is from the earlier native-grid windows (`--region
+face,i0,i1,j0,j1`, since removed), on one node of 8 NVIDIA H100 80 GB GPUs (2026-11-17), Hurricane Helene with the HRES forecast of 2024-09-25 12 UTC as the
 driver (5 stores, +0 to +24 h). The per-step cost depends on the number of tiles, not
 on where the window is. Building the 5 HRES stores (`build_hres_forecast_stores.py
 --map`, one GPU, downloads included) took 134 s.
