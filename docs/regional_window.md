@@ -125,8 +125,9 @@ then averages over the window, by the true latitudes and the store's land fracti
 
 ## Driver stores
 
-The initial condition and the drivers are full-resolution one-frame stores (about 9 GB
-each, see [initial_conditions.md](initial_conditions.md) for the statics and L128
+The initial condition and the drivers are full-resolution one-frame stores (about 16 GB
+each on a rotated grid, whose bilinear fields compress less than the native grid's
+9 GB; see [initial_conditions.md](initial_conditions.md) for the statics and L128
 file). `scripts/ace/build_hres_forecast_stores.py` builds one store per lead of an HRES
 forecast from ECMWF open data (00 and 12 UTC forecasts from 2024-03-05 12 UTC on) or,
 with `--archive wb2`, from WeatherBench2 (00 and 12 UTC forecasts from 2016 to
