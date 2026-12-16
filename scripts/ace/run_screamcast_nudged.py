@@ -1285,7 +1285,7 @@ def main() -> None:
         )
     else:
         topology = TileTopology(**topology_args)
-    if topology.is_regional:
+    if isinstance(topology, RegionalTileTopology):
         logger.info(
             "REGIONAL window %s: %d active tiles, %d ring tiles, boundary=%s",
             args.region,
@@ -1678,7 +1678,10 @@ def main() -> None:
 
     dt_hours = float(model.dt / np.timedelta64(1, "h"))
     onthefly = args.driver_onthefly is not None
-    anchored = topology.is_regional and args.region_boundary == "anchored"
+    anchored = (
+        isinstance(topology, RegionalTileTopology)
+        and args.region_boundary == "anchored"
+    )
     needs_drivers = not onthefly and (args.replay or anchored)
     driver_spec = load_spec(args.driver_onthefly) if onthefly else None
     driver_source = make_source(driver_spec) if onthefly else None
@@ -1727,7 +1730,8 @@ def main() -> None:
             window_steps=args.replay_every_hours * steps_per_hour,
             omega_lmax=args.sht_omega_lmax,
             normalize_edge=(
-                topology.is_regional and args.replay_region_edge == "normalized"
+                isinstance(topology, RegionalTileTopology)
+                and args.replay_region_edge == "normalized"
             ),
             level_weights=(
                 None
@@ -1748,7 +1752,9 @@ def main() -> None:
             args.replay_ell_half,
             replay.lmax,
             len(replay.channels),
-            f", window edge {args.replay_region_edge}" if topology.is_regional else "",
+            f", window edge {args.replay_region_edge}"
+            if isinstance(topology, RegionalTileTopology)
+            else "",
         )
 
         def replay_target(hours: float, full: torch.Tensor) -> None:
@@ -1837,7 +1843,7 @@ def main() -> None:
 
     logger.info("opening initial condition")
     before_step = None
-    if topology.is_regional:
+    if isinstance(topology, RegionalTileTopology):
         full_faces = load_full_face_scream_state(
             t0,
             in_coords["variable"],

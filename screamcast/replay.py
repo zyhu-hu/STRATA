@@ -49,6 +49,7 @@ import numpy as np
 import torch
 
 from screamcast.distributed_halo import TileTopology
+from screamcast.regional_topology import RegionalTileTopology
 from screamcast.sht_chunked import (
     gaussian_gain,
     gaussian_lmax,
@@ -230,7 +231,7 @@ class Replay(torch.nn.Module):
         block: int = BLOCK,
     ) -> None:
         super().__init__()
-        if normalize_edge and not topology.is_regional:
+        if normalize_edge and not isinstance(topology, RegionalTileTopology):
             raise ValueError("normalize_edge needs a regional topology (a window edge)")
         if topology.tile_size % block:
             raise ValueError(

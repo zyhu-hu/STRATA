@@ -27,7 +27,7 @@ import torch.distributed as dist
 import zarr
 from einops import rearrange
 
-from screamcast.regional_topology import plane_parts
+from screamcast.regional_topology import RegionalTileTopology, plane_parts
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +431,7 @@ class FaceZarrWriteStep:
         tiles_per_dim = self.topology.face_size // self.topology.tile_size
         expected_tiles = (
             len(self.topology.active_tiles)
-            if self.topology.is_regional
+            if isinstance(self.topology, RegionalTileTopology)
             else self.topology.n_faces * tiles_per_dim * tiles_per_dim
         )
         if self.topology.total_tiles != expected_tiles:
@@ -493,7 +493,7 @@ class FaceZarrWriteStep:
                 self.topology.tile_size,
             )
 
-        if self.topology.is_regional:
+        if isinstance(self.topology, RegionalTileTopology):
             # regional: (b, c_owned, H, W) box of the region (see _write_region)
             _, r0, r1, c0, c1 = self.topology.region_pixel_box()
             return self.topology.tiles_to_box(
@@ -532,7 +532,7 @@ class FaceZarrWriteStep:
         faces: torch.Tensor,
     ) -> None:
         faces_np = faces.detach().cpu().numpy().astype(np.float32)
-        if self.topology.is_regional:
+        if isinstance(self.topology, RegionalTileTopology):
             self._write_region(time_index, step_index, faces_np)
             return
         for base_name, entries in self.local_grouped_variables.items():

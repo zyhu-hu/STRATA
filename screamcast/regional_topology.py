@@ -270,10 +270,6 @@ class RegionalTileTopology(TileTopology):
         return len(self.active_tiles)
 
     @property
-    def is_regional(self) -> bool:
-        return True
-
-    @property
     def global_tiles(self) -> list[Tile]:
         """Predicted tiles in rank order: the active tiles."""
         return list(self.active_tiles)

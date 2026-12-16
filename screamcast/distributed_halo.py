@@ -57,8 +57,11 @@ Tile: TypeAlias = tuple[int, int, int]
 
 @dataclass(frozen=True)
 class TileTopology:
-    """Describe the distributed cubed-sphere tile decomposition of the full cube
-    (``regional_topology.RegionalTileTopology`` restricts it to a region)."""
+    """Describe the distributed cubed-sphere tile decomposition.
+
+    ``global_tiles`` are the tiles a run predicts, spread over the ranks: here every
+    tile of the cube. ``ring_tiles`` are tiles that are not predicted but supply halo
+    sources: none here. A subclass may predict fewer tiles and add ring tiles."""
 
     world_size: int
     rank: int
@@ -85,10 +88,6 @@ class TileTopology:
     @property
     def total_tiles(self) -> int:
         return self.n_faces * self.tiles_per_dim * self.tiles_per_dim
-
-    @property
-    def is_regional(self) -> bool:
-        return False
 
     @property
     def tiles_per_rank(self) -> int:
@@ -227,11 +226,11 @@ RingSource: TypeAlias = Callable[[torch.Tensor], torch.Tensor]
 class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
     """Materialize halo-padded local tiles from distributed interior tiles.
 
-    In regional mode (``topology.is_regional``) the source points are the
-    interiors of the active tiles followed by those of ``topology.ring_tiles``.
-    The ring values come from ``ring_source``, called with the all-gathered
-    active tiles ``(..., n_active, ts, ts)`` and returning
-    ``(..., n_ring, ts, ts)``; it must be set before the first call.
+    The source points are the interiors of ``topology.global_tiles`` followed by
+    those of ``topology.ring_tiles``. When there are ring tiles, their values come
+    from ``ring_source``, called with the all-gathered predicted tiles ``(...,
+    n_predicted, ts, ts)`` and returning ``(..., n_ring, ts, ts)``; it must be set
+    before the first call.
     """
 
     def __init__(
@@ -251,7 +250,7 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
 
     @property
     def n_src(self) -> int:
-        """Number of source points: active (or all) tiles, then ring tiles."""
+        """Number of source points: the predicted tiles, then the ring tiles."""
         t = self.topology
         return (t.total_tiles + len(t.ring_tiles)) * t.tile_size**2
 
@@ -293,13 +292,11 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
             ]
         )
 
-        # A regional operator is the full-cube operator with its source indices
-        # remapped onto active + ring tiles, so its halo is the global halo bit
-        # for bit (a KD-tree over a smaller source set could break distance
-        # ties differently).
-        src_tiles = (
-            topology.full_cube_tiles if topology.is_regional else topology.global_tiles
-        )
+        # The operator is built over every tile of the cube and, when the sources
+        # are fewer (predicted + ring tiles), its source indices are remapped onto
+        # them, so the halo is the full-cube halo bit for bit (a KD-tree over a
+        # smaller source set could break distance ties differently).
+        src_tiles = topology.full_cube_tiles
         src_lon = torch.cat(
             [
                 _select_tile_interior(
@@ -331,8 +328,8 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
             k=k,
             eps=eps,
         ).float()
-        if topology.is_regional:
-            regrid.index.copy_(_remap_to_regional_sources(regrid.index, topology))
+        if topology.global_tiles + topology.ring_tiles != src_tiles:
+            regrid.index.copy_(_remap_to_sources(regrid.index, topology))
         regrid = regrid.to(device)
         return cls(
             topology=topology,
@@ -356,9 +353,9 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
         tensor_list = [torch.zeros_like(x) for _ in range(self.topology.world_size)]
         torch.distributed.all_gather(tensor_list, x.contiguous())
         gathered = torch.cat(tensor_list, dim=-3)
-        if self.topology.is_regional:
+        if self.topology.ring_tiles:
             if self.ring_source is None:
-                raise ValueError("regional halo exchange needs a ring_source")
+                raise ValueError("a topology with ring tiles needs a ring_source")
             ring = self.ring_source(gathered)
             n_ring = len(self.topology.ring_tiles)
             if ring.shape != (*shape, n_ring, nx, ny):
@@ -442,10 +439,10 @@ class NormalizedHaloAdjoint(torch.nn.Module):
     transpose of regridding is implemented as a vector-Jacobian product through
     the forward operator using torch.func.vjp.
 
-    Regional mode: the VJP also returns contributions to the ring sources, which
+    With ring tiles, the VJP also returns contributions to the ring sources, which
     are dropped (the ring is not predicted). ``D_w`` is built the same way, so
-    points next to the region edge are normalised by the weights of the active
-    tiles alone and a constant field still round-trips.
+    points next to the ring are normalised by the weights of the predicted tiles
+    alone and a constant field still round-trips.
     """
 
     weights: torch.Tensor
@@ -611,14 +608,12 @@ def _select_tile_interior(
     ]
 
 
-def _remap_to_regional_sources(
-    index: torch.Tensor, topology: TileTopology
-) -> torch.Tensor:
-    """Map full-cube KNN source indices onto the regional source vector
-    (active tiles in ``global_tiles`` order, then ``ring_tiles``).
+def _remap_to_sources(index: torch.Tensor, topology: TileTopology) -> torch.Tensor:
+    """Map full-cube KNN source indices onto the source vector (``global_tiles``,
+    then ``ring_tiles``).
 
-    Raises if a halo target of an active tile reads a source outside active +
-    ring, i.e. if the ring is too thin for the halo.
+    Raises if a halo target of a predicted tile reads a source outside those
+    tiles, i.e. if the ring is too thin for the halo.
     """
     npix = topology.tile_size**2
     slot = {
@@ -630,7 +625,7 @@ def _remap_to_regional_sources(
     tile_slot = lookup[index // npix]
     if (tile_slot < 0).any():
         raise ValueError(
-            f"{int((tile_slot < 0).sum())} halo sources lie outside the active "
+            f"{int((tile_slot < 0).sum())} halo sources lie outside the predicted "
             "tiles and their ring"
         )
     return tile_slot * npix + index % npix
