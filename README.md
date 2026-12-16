@@ -252,11 +252,11 @@ check with the same model settings (eager, regional means only; setup in
 
 ## Forecasts from ERA5 or ECMWF HRES
 
-STRATA can also forecast real weather. At start-up the run builds a SCREAM initial
-condition from ERA5 or the ECMWF HRES analysis; it can run on the globe or on a
-regional window; and it can run freely or keep its large scales on a driver forecast
-(*replay*). Nothing has to be prepared per case: four choices and one command make a
-run.
+STRATA can also forecast real weather. The run starts from a SCREAM initial condition
+built from ERA5 or the ECMWF HRES analysis; it can run on the globe or on a regional
+window; and it can run freely or keep its large scales on a driver forecast (*replay*).
+The initial condition and the drivers are built beforehand as full-resolution one-frame
+stores; then four choices and one command make a run.
 
 ### One-time setup
 
@@ -264,8 +264,8 @@ The initial condition follows the E3SM [HICCUP](https://github.com/E3SM-Project/
 steps (conservative remap, surface pressure adjusted to the SCREAM topography, vertical
 remap to L128); `screamcast/initial_conditions/fast_ic.py` is a torch port of them
 (HICCUP is BSD-3-licensed; its notice is kept in the file) that matched HICCUP bit for
-bit on ten cases apart from last-bit differences, and builds one in about 80 s on one
-GPU. It needs, once:
+bit on ten cases apart from last-bit differences, and builds one store (about 9 GB) in
+about 80 s on one GPU. It needs, once:
 
 - the SCREAM `phis`, `sgh30` and `landfrac` arrays from `nvidia/STRATA-SCREAM-sdy1`
   (about 60 MB);
@@ -275,28 +275,35 @@ GPU. It needs, once:
 
 [`docs/initial_conditions.md`](docs/initial_conditions.md#inputs) has the commands.
 
-### 1. Date and data source
+### 1. Date and data source: build the stores
 
-A JSON spec names the source and the one-time inputs:
+Each store holds one time; its `initial_time` attribute is the valid time. The initial
+condition is one store (`--ic-store`), the driver one store per driver time
+(`--driver-stores`, every 6 h to the end of the run).
 
-```json
-{"source": "hres", "init": "2024-09-25T12", "cache": "/path/to/grib-cache",
- "map": "/path/to/map_721x1440_to_ne1024pg2.nc", "phis": "/path/to/scream_phis.zarr",
- "vert": "/path/to/vert_coord_E3SM_L128.nc",
- "latlon": "/path/to/latlon_ne1024pg2.nc", "scream_ref": "/path/to/scream_static"}
+| Builder | Dates | Initial condition | Driver at +6 h, +12 h, ... |
+|---|---|---|---|
+| `scripts/ace/build_hres_forecast_stores.py` | 00 and 12 UTC HRES forecasts from 2024-03-05 12 UTC (ECMWF open data), or 2016-01-01 to 2023-01-10 12 UTC with `--archive wb2` (WeatherBench2) | the HRES analysis at `--init` (the lead-0 store) | the same forecast's +6 h, +12 h, ... leads |
+| `python -m screamcast.initial_conditions.hres_ic` | HRES analyses every 6 h, 2016-2022 (WeatherBench2 `hres_t0`) | the HRES analysis | the HRES analyses at those times |
+| `python -m screamcast.initial_conditions.fast_ic` | any hour (ARCO ERA5) | ERA5 at that hour | ERA5 at those hours |
+
+A run from an HRES forecast starts at `init` and uses nothing known after it: it is a
+forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known after the
+start, so a replay to them is a hindcast pulled toward the observed weather. For
+Hurricane Helene, the HRES forecast of 2024-09-25 12 UTC to +24 h (5 stores, about
+2 minutes on one GPU with the downloads):
+
+```bash
+python scripts/ace/build_hres_forecast_stores.py \
+  --init 2024-09-25T12 --leads 0 6 12 18 24 --tag-prefix helene \
+  --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
+  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
+  --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
-| `source` | Dates | Initial condition | Driver at +6 h, +12 h, ... |
-|---|---|---|---|
-| `hres` | 00 and 12 UTC forecasts from 2024-03-05 12 UTC (ECMWF open data) | the HRES analysis at `init` (lead 0 of the forecast) | the same forecast's +6 h, +12 h, ... leads |
-| `wb2_hres` | 00 and 12 UTC forecasts, 2016-01-01 to 2023-01-10 12 UTC (WeatherBench2) | the same | the same |
-| `era5` | any hour (ARCO ERA5); give `--initial-time` | ERA5 at that hour | ERA5 at those hours |
-
-An HRES run starts at `init` and uses nothing known after it: it is a forecast, the HRES
-forecast downscaled by STRATA. An ERA5 driver is reanalysis, so a replay to it is a
-hindcast pulled toward the observed weather. `cache` (`hres` only) is where the GRIB
-files are kept; if the AWS bucket answers HTTP 503, add
-`"opendata_root": "https://storage.googleapis.com/ecmwf-open-data"`.
+`--cache` is where the GRIB files are kept; if the AWS bucket answers HTTP 503, add
+`--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
 
 ### 2. Domain: the globe or a window
 
@@ -308,7 +315,7 @@ files are kept; if the AWS bucket answers HTTP 503, add
   east from `LON0` to `LON1`; write a southern box with `=`
   (`--region-latlon=-40,-20,140,160`). The window's edge is a one-tile ring that follows
   the driver's large-scale change, so a window always needs a driver
-  (`--driver-onthefly`). `python scripts/ace/find_region.py --latlon-box 8,18,-91,-79
+  (`--driver-stores`). `python scripts/ace/find_region.py --latlon-box 8,18,-91,-79
   --world-size 8 --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc` prints the window
   (`--region face,i0,i1,j0,j1`) first. Windows can cross cube-face edges and touch cube
   corners.
@@ -328,27 +335,24 @@ files are kept; if the AWS bucket answers HTTP 503, add
 
 | | Globe | Window |
 |---|---|---|
-| Free | `--ic-onthefly S` | `--ic-onthefly S --driver-onthefly S --region-latlon ...` |
-| Replay | `--ic-onthefly S --driver-onthefly S --replay` | `--ic-onthefly S --driver-onthefly S --region-latlon ... --replay` |
+| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --region-latlon ...` |
+| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --region-latlon ... --replay` |
 
-`S` is the spec; the driver is usually the same spec as the initial condition. Every run
-also takes `--driver-target-dir DIR`, where the initial condition (about 9 GB) and the
-driver's 8 x 8-block means are written; a rerun reuses them. So far (2026-11) replayed
-windows and a free global run have run this way; global replayed runs have run from
-driver stores only.
+`IC` is the initial-condition store and `D...` the driver stores, in any order; with an
+HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included.
 
 ### 4. Run
 
 A replayed 24 h window over Hurricane Helene from the HRES forecast of 2024-09-25
-12 UTC (the spec above as `hres_helene.json`; `--region 3,10,14,7,11` is a 4 x 4-tile
-window over the Gulf of Mexico), on one node of 8 GPUs:
+12 UTC (the stores built above; `--region 3,10,14,7,11` is a 4 x 4-tile window over the
+Gulf of Mexico), on one node of 8 GPUs:
 
 ```bash
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --run-name helene_replay \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-onthefly hres_helene.json \
-  --driver-onthefly hres_helene.json --driver-target-dir "$WORK/targets/helene" \
+  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_helene_f000.zarr" \
+  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_helene_f0*.zarr \
   --region 3,10,14,7,11 --replay \
   --forecast-model screamcast --correction none --n-steps 144 --output-steps 6 \
   --tile-size 128 --halo-width 16 --halo-adjoint --no-halo-adjoint-cross-face \
@@ -358,22 +362,20 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   $OUTPUT
 ```
 
-It takes about 5 minutes, start-up and the initial condition included. For the other
+It takes about 5 minutes, start-up and reading the stores included. For the other
 cells of the table, change the flags it names; on the globe add `--sht-omega-lmax 3` and
 run on more GPUs (`srun --nodes=2 --ntasks-per-node=8 python ...`). The output is laid
 out as in [Forecast output](#forecast-output), with NaN outside a window (whose regional
 means are off unless `--regional-averages` is given); the log has one line per analysis
 with the size of the increment.
 
-Building full-resolution stores instead (`--ic-store`, `--driver-stores`) is for
-sources the run cannot read itself, such as the HRES analyses every 6 h of 2016-2022 in
-WeatherBench2's `hres_t0` (`hres_ic.py`); see the docs below. The data keep their own
-licences: credit ECMWF or Copernicus as [License](#license) says.
+The data keep their own licences: credit ECMWF or Copernicus as [License](#license)
+says.
 
 More in `docs/`: [initial_conditions.md](docs/initial_conditions.md) (inputs, the
 HICCUP port and its validation), [regional_window.md](docs/regional_window.md)
-(choosing a window, the boundary) and [replay.md](docs/replay.md) (the method, the
-on-the-fly build, timings, limitations). No forecast skill has been measured yet.
+(choosing a window, the boundary, driver stores) and [replay.md](docs/replay.md) (the
+method, the drivers, timings, limitations). No forecast skill has been measured yet.
 
 ## Training
 
@@ -467,7 +469,7 @@ checks locally, install Python 3.12 and run `make install-linters` first.
   [E3SM data documentation](https://docs.e3sm.org/e3sm_data_docs/_build/html/index.html)).
 - Analysis and forecast data the code downloads when it runs are not part of this
   repository and keep their own licences. Credit them in work that uses them,
-  including initial conditions, replay targets, forecasts and figures made from them:
+  including initial conditions, driver stores, forecasts and figures made from them:
   - ECMWF IFS HRES (ECMWF open data, and WeatherBench2's `hres` and `hres_t0`
     stores): [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) under the
     [ECMWF terms of use](https://apps.ecmwf.int/datasets/licences/general/), which
@@ -482,7 +484,7 @@ checks locally, install Python 3.12 and run `make install-linters` first.
     - the disclaimer "ECMWF does not accept any liability whatsoever for any error or
       omission in the data, their availability, or for any loss or damage arising from
       their use.";
-    - a note that the data were modified: a STRATA initial condition or replay target
+    - a note that the data were modified: a STRATA initial condition or driver store
       is HRES remapped to the SCREAM grid, and a forecast from it is model output.
   - ERA5 (read from Google's ARCO-ERA5 copy):
     [CC BY 4.0](https://cds.climate.copernicus.eu/licences/cc-by) on the Copernicus

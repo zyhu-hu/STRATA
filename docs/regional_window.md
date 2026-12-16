@@ -13,15 +13,13 @@ about 8 minutes, and a 4 x 4-tile window (about 2,500 km) in about 4 minutes (se
 
 ## Run
 
-The README's [Forecasts from ERA5 or ECMWF HRES](../README.md#forecasts-from-era5-or-ecmwf-hres) has the spec
-and the command. A window takes `--region-latlon LAT0,LAT1,LON0,LON1` or `--region
-face,i0,i1,j0,j1` ([Choose a window](#choose-a-window)) and a driver for its ring:
-`--driver-onthefly SPEC.json` builds the 8 x 8-block means of the window and its ring
-at every driver hour (every 6 h, to the first at or after the last step) while the run
-goes ([replay.md](replay.md#drivers-built-on-the-fly)), or `--driver-stores` takes
-full-resolution stores ([Driver stores](#driver-stores)). Without `--replay` STRATA
-runs freely inside; with it the window's large scales are also replayed to the driver
-([replay.md](replay.md)).
+The README's [Forecasts from ERA5 or ECMWF HRES](../README.md#forecasts-from-era5-or-ecmwf-hres) has the
+stores and the command. A window takes `--region-latlon LAT0,LAT1,LON0,LON1` or
+`--region face,i0,i1,j0,j1` ([Choose a window](#choose-a-window)), an initial condition
+(`--ic-store`) and a driver for its ring (`--driver-stores`, one full-resolution store
+per driver time, built beforehand: [Driver stores](#driver-stores)). Without `--replay`
+STRATA runs freely inside; with it the window's large scales are also replayed to the
+driver ([replay.md](replay.md)).
 
 ## Choose a window
 
@@ -99,22 +97,19 @@ the large-scale change of a *driver* since the start:
 
     ring(t) = IC + (smooth(D(t)) - smooth(D(t0)))
 
-- `D` is a sequence of states on the SCREAM grid at known valid times: built on the fly
-  from a forecast (`--driver-onthefly`, [Run](#run)), or given as one-frame stores
-  (`--driver-stores`, [Driver stores](#driver-stores)). Between two driver times the
-  ring is linear in time.
+- `D` is a sequence of states on the SCREAM grid at known valid times, given as
+  one-frame stores (`--driver-stores`, [Driver stores](#driver-stores)). Between two
+  driver times the ring is linear in time.
 - `smooth` is a block mean over `--boundary-block` x `--boundary-block` cells (default 8,
   about 40 km), upsampled back bilinearly. Only the driver's large-scale evolution
-  enters the ring. A driver built on the fly is already these block means, so it needs
-  the default 8.
+  enters the ring.
 - At `t0` the ring equals the initial state, so the window starts without a jump at its
   edge. Fine structure locked to the terrain (surface pressure over mountains, 2 m
   temperature) is kept from the initial state; the driver's own version of it cancels
   in the difference.
 - If the driver has no state at the initial time, `D(t0)` is the initial condition
   itself.
-- With none of `--ic-onthefly`, `--ic-store`, `--driver-onthefly` and
-  `--driver-stores`, the window starts from and is driven by the SCREAM run in
+- With neither `--ic-store` nor `--driver-stores`, the window starts from and is driven by the SCREAM run in
   `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours` (default 6). That is a test of
   the window against a known truth.
 
@@ -135,37 +130,43 @@ every region; they are then averages over the window.
 
 ## Driver stores
 
-A driver the producer does not read (the 6-hourly HRES analyses of 2016-2022 in
-WeatherBench2's `hres_t0`, built by `hres_ic` for a hindcast, or another model) can be
-given as full-resolution one-frame stores instead: `--ic-store` and `--driver-stores`
-take the place of `--ic-onthefly` and `--driver-onthefly` (either pair can also be mixed
-with the other). Stores also keep the driver's full-resolution fields to look at.
+The initial condition and the drivers are full-resolution one-frame stores (about 9 GB
+each, see [initial_conditions.md](initial_conditions.md) for the map, statics and L128
+file). They also keep the driver's full-resolution fields to look at.
 
-`hres_ic` and `fast_ic` write one store per time (about 9 GB each, see
-[initial_conditions.md](initial_conditions.md) for the map, statics and L128 file), for
-example the HRES analyses every 6 h for a day of Hurricane Ian:
+`scripts/ace/build_hres_forecast_stores.py` builds one store per lead of an HRES
+forecast from ECMWF open data (00 and 12 UTC forecasts from 2024-03-05 12 UTC on) or,
+with `--archive wb2`, from WeatherBench2 (00 and 12 UTC forecasts from 2016 to
+2023-01-10 12 UTC, 6-hourly leads, no `--cache`), with the same steps as `fast_ic` and
+`hres_ic`. The lead-0 store is the HRES analysis and serves as the initial condition:
 
 ```bash
-for t in 2022-09-26T12 2022-09-26T18 2022-09-27T00 2022-09-27T06 2022-09-27T12; do
-  python -m screamcast.initial_conditions.hres_ic \
-    --timestamp "$t:00:00" --tag "ian_${t//[-T]/}" --out-dir "$WORK/ics" \
-    --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
-    --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
-    --vert "$WORK/vert_coord_E3SM_L128.nc"
-done
+python scripts/ace/build_hres_forecast_stores.py \
+  --init 2025-08-15T12 --leads 0 6 12 18 24 --tag-prefix erin \
+  --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
+  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
+  --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
-Then run the window with the stores in place of the on-the-fly options.
-`--driver-stores` takes the stores in any order; their `initial_time` attributes are the
-valid times:
+If the AWS bucket answers HTTP 503 (`SlowDown`), read the same files from ECMWF's
+Google Cloud mirror with `--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
+
+Other drivers are built one store per time: `hres_ic` for the 6-hourly HRES analyses of
+2016-2022 in WeatherBench2's `hres_t0` (a hindcast), `fast_ic` for ERA5 hours, for
+example `python -m screamcast.initial_conditions.hres_ic --timestamp
+2022-09-26T12:00:00 --tag ian_2022092612 ...` for each time of the run.
+
+Then run the window with the stores. `--driver-stores` takes the stores in any order;
+their `initial_time` attributes are the valid times:
 
 ```bash
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
-  --run-name ian_window_stores \
+  --run-name erin_window_stores \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_ian_2022092612.zarr" \
-  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_ian_20220*.zarr \
-  --region "$(python scripts/ace/find_region.py --lat 20 --lon -82 --tiles 8 \
+  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_erin_f000.zarr" \
+  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_erin_f0*.zarr \
+  --region "$(python scripts/ace/find_region.py --lat 25 --lon -70 --tiles 8 \
       --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc | head -1)" \
   ... (the other options of the README's command)
 ```
@@ -178,7 +179,8 @@ minutes.
 Measured on one node of 8 NVIDIA H100 80 GB GPUs (2026-11-17), Hurricane Helene with
 the HRES forecast of 2024-09-25 12 UTC as the driver (5 stores, +0 to +24 h). The
 8 x 8-tile window is `3,9,17,5,13` (it reaches one tile row into the north polar face);
-the 4 x 4-tile window is `3,10,14,7,11`, all on face 3.
+the 4 x 4-tile window is `3,10,14,7,11`, all on face 3. Building the 5 HRES stores
+(`build_hres_forecast_stores.py`, one GPU, downloads included) took 134 s.
 
 | Step | 8 x 8 tiles (64) | 4 x 4 tiles (16) |
 |---|---|---|
@@ -193,13 +195,7 @@ several times the per-step times above.
 
 Each driver store is loaded once at the start, as the initial condition is (the full
 globe, then cut to the window and its ring), so start-up grows with the number of
-drivers. A driver built on the fly is read hour by hour instead, only the window's and
-ring's block means.
-
-With the initial condition and the ring built on the fly and the window replayed
-(2026-11-24, hourly output), the 4 x 4-tile Helene window took 5 min 15 s, start-up
-included; a 40-tile window across a face edge 8 min 9 s and a 32-tile window at a cube
-corner 7 min 18 s ([replay.md](replay.md#resources)).
+drivers.
 
 ## How it works
 
@@ -230,9 +226,10 @@ corner 7 min 18 s ([replay.md](replay.md#resources)).
 - Windows flush with a south edge, a polar face's edge or a cube corner are checked
   on a toy cube (the halo equals the global halo bit for bit, and a perfect driver
   reproduces the global run). With STRATA, four 4 x 4-tile windows ran 12 h each on one
-  node of 8 H100 GPUs (2026-11-24), replayed, with their initial condition and ring built
-  on the fly from the HRES forecast of 2024-09-25 12 UTC: flush with face 3's south edge
-  (`3,0,4,7,11`), at the corner of faces 3, 0 and 4 (`3,0,4,12,16`, 19 ring tiles),
-  across the south join (`3,-2,2,7,11`) and flush with an edge of the north polar face
-  (`5,0,4,6,10`). Each took about 4 min 15 s with start-up and stayed finite and
-  plausible in the window (and NaN outside). Their skill was not measured.
+  node of 8 H100 GPUs (2026-11-24), replayed to the HRES forecast of 2024-09-25 12 UTC:
+  flush with face 3's south edge (`3,0,4,7,11`), at the corner of faces 3, 0 and 4
+  (`3,0,4,12,16`, 19 ring tiles), across the south join (`3,-2,2,7,11`) and flush with
+  an edge of the north polar face (`5,0,4,6,10`). Each stayed finite and plausible in
+  the window (and NaN outside). Their skill was not measured. (These runs built their
+  initial condition and driver during the run, with a path since removed in favour of
+  stores.)
