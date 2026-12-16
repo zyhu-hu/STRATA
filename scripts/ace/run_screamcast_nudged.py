@@ -340,8 +340,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Driver of --region-boundary anchored and of --replay: one-frame stores "
             "built by screamcast/initial_conditions/ (same layout as --ic-store), one "
-            "per driver time, e.g. the 6-hourly HRES analyses of a hindcast "
-            "(screamcast.initial_conditions.hres_ic). Their initial_time "
+            "per driver time, e.g. HRES forecast leads 0, 6, ..., 24 h "
+            "(scripts/ace/build_hres_forecast_stores.py). Their initial_time "
             "attributes are the valid times. A missing 0 h driver is taken from the "
             "initial condition itself. Without this option the driver is read from "
             "SCREAM_MAIN_ZARR_PATH every --driver-every-hours (not with --ic-store)."

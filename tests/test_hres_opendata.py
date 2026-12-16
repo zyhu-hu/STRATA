@@ -17,6 +17,8 @@ the checks it makes, the level order, the roll to Greenwich and the surface
 geopotential it derives."""
 
 import datetime
+import importlib.util
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -144,3 +146,57 @@ def test_check_init_refuses_what_open_data_lacks(init):
 def test_check_init_accepts_complete_cycles():
     for init in ("2024-03-05T12", "2025-08-15T00"):
         od.check_init(np.datetime64(init))
+
+
+@pytest.fixture(scope="module")
+def builder():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "ace"
+        / "build_hres_forecast_stores.py"
+    )
+    spec = importlib.util.spec_from_file_location("build_hres_forecast_stores", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _builder_argv(tmp_path, *extra):
+    argv = ["build_hres_forecast_stores.py", "--tag-prefix", "x"]
+    argv += ["--out-dir", str(tmp_path)]
+    for flag in ("--map", "--phis", "--latlon", "--scream-ref", "--vert"):
+        argv += [flag, str(tmp_path / "missing")]
+    return [*argv, *extra]
+
+
+def test_forecast_stores_refuse_an_early_init_before_downloading(
+    builder, monkeypatch, tmp_path
+):
+    def no_download(*args, **kwargs):
+        raise AssertionError("downloaded")
+
+    monkeypatch.setattr(builder, "fetch_opendata", no_download)
+    argv = _builder_argv(tmp_path, "--init", "2024-02-29T12", "--leads", "0")
+    monkeypatch.setattr("sys.argv", [*argv, "--cache", str(tmp_path)])
+    with pytest.raises(SystemExit, match="complete from 2024-03-05"):
+        builder.main()
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--leads", "0", "6", "6", "--cache", "c"], "distinct and non-negative"),
+        (["--leads", "-6", "--cache", "c"], "distinct and non-negative"),
+        (["--leads", "0"], "--archive opendata needs --cache"),
+        (["--archive", "wb2", "--leads", "0", "3"], "leads 0 to 240 h every 6 h"),
+    ],
+)
+def test_forecast_stores_check_their_arguments(
+    builder, monkeypatch, tmp_path, capsys, extra, message
+):
+    argv = _builder_argv(tmp_path, "--init", "2022-09-26T12", *extra)
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit):
+        builder.parse_args()
+    assert message in capsys.readouterr().err

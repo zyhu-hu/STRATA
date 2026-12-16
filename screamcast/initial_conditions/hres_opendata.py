@@ -78,8 +78,8 @@ def check_init(init: np.datetime64) -> None:
     if init < FIRST_INIT:
         raise ValueError(
             f"HRES init {init}: the open-data files are complete from {FIRST_INIT} on "
-            "(forecasts from 2016 to 2022 are in WeatherBench2: the wb2_hres source "
-            "of screamcast.replay_targets)"
+            "(forecasts from 2016 to 2022 are in WeatherBench2: "
+            "build_hres_forecast_stores.py --archive wb2)"
         )
 
 
