@@ -194,10 +194,14 @@ def _scipy_periodic(lat, lon, field):
 
 def test_weights_are_a_convex_combination_of_four_cell_corners():
     rng = np.random.default_rng(2)
-    lat, lon = rng.uniform(-90, 90, 300), rng.uniform(-180, 360, 300)
+    lat = np.concatenate([rng.uniform(-90, 90, 300), [90.0, -90.0]])
+    lon = np.concatenate([rng.uniform(-180, 360, 300), [0.0, 359.99]])
     cols, weights = bilinear_links(lat, lon, NLAT, NLON)
     np.testing.assert_allclose(weights.sum(1), 1.0, atol=1e-12)
     assert (weights >= 0).all() and (np.diff(cols, axis=1) > 0).all()
+    assert (
+        cols.min() >= 0 and cols.max() < NLAT * NLON
+    )  # the pole rows stay in the grid
 
 
 def test_a_field_linear_in_lat_and_lon_is_reproduced():
