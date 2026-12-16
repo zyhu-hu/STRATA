@@ -238,6 +238,8 @@ def test_boxes_and_tiles_round_trip(size):
     )
     frame = topo.box_to_tiles(outer, topo.boundary_tiles, (r0 - TILE, c0 - TILE))
     assert torch.equal(frame, _tiles(field, topo.boundary_tiles)[0])
+    with pytest.raises(ValueError, match="not on the window's face"):
+        topo.box_to_tiles(outer, [(0, 1, 1)], (r0 - TILE, c0 - TILE))
 
 
 # ---------------------------------------------------------------- halo + adjoint
