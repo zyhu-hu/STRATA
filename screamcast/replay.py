@@ -33,10 +33,10 @@ caller-supplied stepper.
 A regional run analyses the blocks of its window only. The low-pass of the window
 increment ``m delta`` (``m`` the window indicator) gives a cell near the window edge only
 the share of the kernel that lies inside: a uniform offset comes back at 50 % on the
-edge and 84 % one kernel width (about 47 km at ``ell_half`` 160) inside. With
-``normalize_edge`` the increment is divided by the low-passed indicator,
-``K*(m delta) / K*(m)``, so a uniform offset comes back whole everywhere in the window;
-away from the edge both equal the global operator.
+edge and 84 % one kernel width (about 47 km at ``ell_half`` 160) inside. The increment
+is therefore divided by the low-passed indicator, ``K*(m delta) / K*(m)``: a uniform
+offset comes back whole everywhere in the window, and away from the edge the result is
+the global operator's.
 """
 
 from __future__ import annotations
@@ -207,11 +207,11 @@ class Replay(torch.nn.Module):
     ``(6, n, n)`` grid. Driver states are added with ``add_target`` as this rank's
     interior tiles; ``increment`` returns the forcing added after each step of the
     window centred on an analysis. With ``omega_lmax > 0`` (the run's omega high-pass)
-    the omega increment keeps no degree the high-pass removes. ``normalize_edge``
-    (regional runs only) divides the low-passed increment by the low-passed window
-    indicator, computed once at the first analysis. ``level_weights`` (one per model
-    level, e.g. ``level_ramp_weights``) scales the increment of each 3D channel by its
-    level's weight; surface channels are not scaled.
+    the omega increment keeps no degree the high-pass removes. A regional run divides
+    the low-passed increment by the low-passed window indicator, computed once at the
+    first analysis. ``level_weights`` (one per model level, e.g. ``level_ramp_weights``)
+    scales the increment of each 3D channel by its level's weight; surface channels are
+    not scaled.
     """
 
     def __init__(
@@ -226,13 +226,10 @@ class Replay(torch.nn.Module):
         ell_half: float,
         window_steps: int,
         omega_lmax: int = 0,
-        normalize_edge: bool = False,
         level_weights: np.ndarray | None = None,
         block: int = BLOCK,
     ) -> None:
         super().__init__()
-        if normalize_edge and not isinstance(topology, RegionalTileTopology):
-            raise ValueError("normalize_edge needs a regional topology (a window edge)")
         if topology.tile_size % block:
             raise ValueError(
                 f"tile size {topology.tile_size} is not a multiple of {block}"
@@ -292,7 +289,7 @@ class Replay(torch.nn.Module):
                     )
                 gain[row] *= float(level_weights[level])
         self.register_buffer("gain", gain, persistent=False)
-        self.normalize_edge = normalize_edge
+        self.regional = isinstance(topology, RegionalTileTopology)
         # K*(m) on the blocks and on the fine pixels, set by the first analysis
         self.register_buffer("edge_block", None, persistent=False)
         self.register_buffer("edge_fine", None, persistent=False)
@@ -346,7 +343,7 @@ class Replay(torch.nn.Module):
         coeffs = self._all_reduce(coeffs) * self.gain
         low_blocks = sh_synthesis(coeffs, self.colat_block, self.lon_block, self.lmax)
         low = sh_synthesis(coeffs, self.colat_fine, self.lon_fine, self.lmax)
-        if self.normalize_edge:
+        if self.regional:
             edge_block, edge_fine = self._edge()
             low_blocks = low_blocks / edge_block
             low = low / edge_fine

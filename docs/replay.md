@@ -56,10 +56,9 @@ and scales below the taper stay STRATA's own throughout.
   is zero outside. The low-pass alone would give a cell near the window edge only the
   share of the kernel that lies inside (half on the edge, 84 % about 47 km in at the
   default taper), so the low-passed increment is divided by the low-passed window
-  indicator, `K*(m delta) / K*(m)` (`--replay-region-edge normalized`, the default): a
-  uniform difference is added whole up to the edge, and away from the edge the
-  increment is the global one. `--replay-region-edge zero` keeps the share. The
-  window's boundary tiles are anchored to the same driver.
+  indicator, `K*(m delta) / K*(m)`: a uniform difference is added whole up to the
+  edge, and away from the edge the increment is the global one. The window's boundary
+  tiles are anchored to the same driver.
 - `--replay-level-ramp PFULL,PZERO` (e.g. `800,900`) leaves the boundary layer to
   STRATA: the increment of each level is weighted 1 at reference pressures up to PFULL
   hPa, 0 from PZERO hPa down, linear between. The reference pressure is
