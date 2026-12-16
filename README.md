@@ -289,19 +289,23 @@ condition is one store (`--ic-store`), the driver one store per driver time
 
 A run from an HRES forecast starts at `init` and uses nothing known after it: it is a
 forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known after the
-start, so a replay to them is a hindcast pulled toward the observed weather. For
-Hurricane Helene, the HRES forecast of 2024-09-25 12 UTC to +24 h (5 stores, about
-2 minutes on one GPU with the downloads):
+start, so a replay to them is a hindcast pulled toward the observed weather.
+
+A global run takes stores on the native grid; a regional window takes stores on a grid
+rotated to put the window's centre in the middle of a cube face (see 2. below), which
+only `build_hres_forecast_stores.py --center=LAT,LON` builds. For Hurricane Kirk, the
+HRES forecast of 2024-10-02 12 UTC to +24 h, for a window centred on 19.14 N 45 W:
 
 ```bash
 python scripts/ace/build_hres_forecast_stores.py \
-  --init 2024-09-25T12 --leads 0 6 12 18 24 --tag-prefix helene \
-  --out-dir "$WORK/ics" --cache "$WORK/grib" \
-  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
-  --vert "$WORK/vert_coord_E3SM_L128.nc"
+  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
+  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
+  --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
+For a global run give `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place of
+`--center` (5 native-grid stores took about 2 minutes on one GPU with the downloads).
 `--cache` is where the GRIB files are kept; if the AWS bucket answers HTTP 503, add
 `--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
 
@@ -309,21 +313,19 @@ python scripts/ace/build_hres_forecast_stores.py \
 
 - **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3`. A 24 h run takes about 1 to
   1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
-- **Window**: `--region-latlon LAT0,LAT1,LON0,LON1` predicts only the smallest window of
-  128-px tiles that holds the box with a tile to spare; 24 h take 4 to 8 minutes on one
-  node of 8 H100 GPUs (4 x 4 to 8 x 8 tiles, about 2,500 to 5,000 km). The box runs
-  east from `LON0` to `LON1`; write a southern box with `=`
-  (`--region-latlon=-40,-20,140,160`). The window's edge is a one-tile ring that follows
-  the driver's large-scale change, so a window always needs a driver
-  (`--driver-stores`). `python scripts/ace/find_region.py --latlon-box 8,18,-91,-79
-  --world-size 8 --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc` prints the window
-  (`--region face,i0,i1,j0,j1`) first. Windows can cross cube-face edges and touch cube
-  corners.
+- **Window**: `--region-tiles N,M` predicts only N x M tiles of 128 px (about 600 km
+  each) centred on the `--center` of the stores, N rows south to north and M columns
+  west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The stores'
+  grid is rotated so that the window sits in the middle of a cube face wherever it is.
+  The window's edge is a one-tile frame of boundary tiles that follows the driver's
+  large-scale change, so a window always needs a driver (`--driver-stores`). On the
+  earlier native-grid windows 24 h took 4 to 8 minutes on one node of 8 H100 GPUs
+  (4 x 4 to 8 x 8 tiles); the rotated windows have not been timed yet.
 
 ### 3. Free rollout or replay
 
 - **Free**: after the initial condition STRATA runs on its own (in a window, only the
-  ring is driven).
+  boundary tiles are driven).
 - **Replay** (`--replay`): every 6 hours the scales above about 250 km are pulled to the
   driver and the scales below stay STRATA's. The difference between the driver and the
   run, averaged on 40 km blocks and low-passed on the sphere, is added over the 6 hours
@@ -335,25 +337,26 @@ python scripts/ace/build_hres_forecast_stores.py \
 
 | | Globe | Window |
 |---|---|---|
-| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --region-latlon ...` |
-| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --region-latlon ... --replay` |
+| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --region-tiles N,M` |
+| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --region-tiles N,M --replay` |
 
 `IC` is the initial-condition store and `D...` the driver stores, in any order; with an
-HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included.
+HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included. A
+window's stores must all be built with the same `--center`; a global run needs native
+stores.
 
 ### 4. Run
 
-A replayed 24 h window over Hurricane Helene from the HRES forecast of 2024-09-25
-12 UTC (the stores built above; `--region 3,10,14,7,11` is a 4 x 4-tile window over the
-Gulf of Mexico), on one node of 8 GPUs:
+A replayed 24 h window of 4 x 4 tiles over Hurricane Kirk from the HRES forecast of
+2024-10-02 12 UTC (the stores built above), on one node of 8 GPUs:
 
 ```bash
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
-  --run-name helene_replay \
+  --run-name kirk_replay \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_helene_f000.zarr" \
-  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_helene_f0*.zarr \
-  --region 3,10,14,7,11 --replay \
+  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
+  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
+  --region-tiles 4,4 --replay \
   --forecast-model screamcast --correction none --n-steps 144 --output-steps 6 \
   --tile-size 128 --halo-width 16 --halo-adjoint --no-halo-adjoint-cross-face \
   --tile-jitter 4 --tile-jitter-mode cycle16 --inference-batch-size 1 \
@@ -362,19 +365,21 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   $OUTPUT
 ```
 
-It takes about 5 minutes, start-up and reading the stores included. For the other
-cells of the table, change the flags it names; on the globe add `--sht-omega-lmax 3` and
-run on more GPUs (`srun --nodes=2 --ntasks-per-node=8 python ...`). The output is laid
-out as in [Forecast output](#forecast-output), with NaN outside a window (whose regional
-means are off unless `--regional-averages` is given); the log has one line per analysis
-with the size of the increment.
+A replayed 4 x 4-tile native-grid window took about 5 minutes, start-up and reading the
+stores included. For the other cells of the table, change the flags it names; on the
+globe use native stores, add `--sht-omega-lmax 3` and run on more GPUs (`srun --nodes=2
+--ntasks-per-node=8 python ...`). The output is laid out as in
+[Forecast output](#forecast-output), with NaN outside a window (whose regional means are
+off unless `--regional-averages` is given); a window's output holds the true lat/lon of
+every point of the rotated grid. The log has one line per analysis with the size of the
+increment.
 
 The data keep their own licences: credit ECMWF or Copernicus as [License](#license)
 says.
 
 More in `docs/`: [initial_conditions.md](docs/initial_conditions.md) (inputs, the
 HICCUP port and its validation), [regional_window.md](docs/regional_window.md)
-(choosing a window, the boundary, driver stores) and [replay.md](docs/replay.md) (the
+(the window, the rotated grid, the boundary, driver stores) and [replay.md](docs/replay.md) (the
 method, the drivers, timings, limitations). No forecast skill has been measured yet.
 
 ## Training

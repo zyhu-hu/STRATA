@@ -39,7 +39,8 @@ and scales below the taper stay STRATA's own throughout.
   and a variable left out gets no increment at any level (`--replay-level-ramp` weights
   the levels of the ones kept). These seven are all of `strata_v1`'s inputs; `ps` and
   precipitation are diagnostics, outputs only, so they cannot be replayed. The choice
-  does not apply to a window's anchored ring, which is a boundary condition: it follows
+  does not apply to a window's anchored boundary tiles, which are a boundary condition:
+  they follow
   the driver in every input variable.
 - An analysis at `t` needs a driver at `t` and `t + every/2` within the run. A 24 h run
   with drivers every 6 h to +24 h is replayed at +6, +12 and +18 h; the last 3 hours are
@@ -58,7 +59,7 @@ and scales below the taper stay STRATA's own throughout.
   indicator, `K*(m delta) / K*(m)` (`--replay-region-edge normalized`, the default): a
   uniform difference is added whole up to the edge, and away from the edge the
   increment is the global one. `--replay-region-edge zero` keeps the share. The
-  window's ring is the anchored boundary, from the same driver.
+  window's boundary tiles are anchored to the same driver.
 - `--replay-level-ramp PFULL,PZERO` (e.g. `800,900`) leaves the boundary layer to
   STRATA: the increment of each level is weighted 1 at reference pressures up to PFULL
   hPa, 0 from PZERO hPa down, linear between. The reference pressure is
@@ -97,34 +98,41 @@ pressure levels and `w`. Checked on 2026-11-19, when forecasts to 2026-11-18 wer
 With `--archive wb2` it reads WeatherBench2's `hres` store instead: the 00 and 12 UTC
 forecasts from 2016-01-01 to 2023-01-10 12 UTC, 6-hourly to +240 h, on the same 13 levels
 with `w` and surface pressure (checked on 2026-11-24). The 2023 HRES files at 0.4 deg (9
-levels, no `w`) are not a source. For Hurricane Helene:
+levels, no `w`) are not a source.
+
+A global run takes stores on the native grid (`--map`, the ERA5-to-ne1024pg2 map); a
+window takes stores on a grid rotated to the window's centre (`--center=LAT,LON`, see
+[regional_window.md](regional_window.md#the-rotated-grid)). A replayed window over
+Hurricane Kirk:
 
 ```bash
 python scripts/ace/build_hres_forecast_stores.py \
-  --init 2024-09-25T12 --leads 0 6 12 18 24 --tag-prefix helene \
-  --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
+  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/grib" \
   --opendata-root https://storage.googleapis.com/ecmwf-open-data \
-  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
-  --vert "$WORK/vert_coord_E3SM_L128.nc"
+  --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
+  --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
 ```bash
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
-  --run-name helene_window_replay_stores \
+  --run-name kirk_window_replay \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_helene_f000.zarr" \
-  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_helene_f0*.zarr \
-  --region 3,10,14,7,11 --replay \
+  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
+  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
+  --region-tiles 4,4 --replay \
   ... (the other options of the README's command)
 ```
+
+For a global run build the stores with `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"`
+in place of `--center` and leave out `--region-tiles`.
 
 With neither `--ic-store` nor `--driver-stores`, the run starts from and is driven by
 the SCREAM run in `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours`: a replay toward
 a known truth.
 
-The run is not bitwise reproducible on GPU: on the Helene window (H100, 2026-11-19) two
-runs from the same stores differed by 0.8 m/s in `U` at +24 h.
+The run is not bitwise reproducible on GPU: on a native-grid Helene window (H100,
+2026-11-19) two runs from the same stores differed by 0.8 m/s in `U` at +24 h.
 
 The HRES data, from open data and from WeatherBench2, are ECMWF's under CC BY 4.0;
 ERA5 is under CC BY 4.0 on the Copernicus Climate Data Store. Both ask you to credit the source in work that
@@ -135,25 +143,16 @@ wording each asks for.
 
 Measured on NVIDIA H100 80 GB nodes (2026-11-17) with `torch.compile`, Hurricane Helene
 replayed to the HRES forecast of 2024-09-25 12 UTC (5 driver stores, +0 to +24 h; analyses
-at +6, +12 and +18 h):
+at +6, +12 and +18 h). The window is the earlier native-grid window `3,10,14,7,11`
+(`--region`, since removed); windows on the rotated grid have not been timed yet:
 
-| Step | 4 x 4-tile window, 1 node (8 GPUs) | Global, 2 nodes (16 GPUs) |
+| Step | 4 x 4-tile native-grid window, 1 node (8 GPUs) | Global, 2 nodes (16 GPUs) |
 |---|---|---|
 | Start-up: model, halo plan, initial condition and drivers | about 2 min 40 s | about 2 min 15 s |
 | One model step | 0.5 s | about 21 s |
 | One analysis (increment and its low-pass) | about 5 s | about 3.5 min |
 | 24 h: 144 written steps + 54 re-run steps + 3 analyses | 2 min 23 s | 84 min |
 | Whole run | 5 min 19 s | 87 min |
-
-Larger windows, measured on one node of 8 H100 GPUs (2026-11-24) with an earlier version
-that built the initial condition and the drivers during the run instead of reading
-stores (a path since removed; the times include those builds, not store reads), 24 h
-replayed at +6, +12 and +18 h with hourly output, the whole run:
-
-| Window | Driver | Tiles | Whole run (removed build-in-run path) |
-|---|---|---|---|
-| Kirk across a face edge, `3,10,15,12,20` | HRES open data, 2024-10-02 12 UTC | 40 | 8 min 9 s |
-| Kirk at a cube corner, `3,12,20,12,16` | HRES open data, 2024-10-06 00 UTC | 32 | 7 min 18 s |
 
 The free (not replayed) window takes about 4 minutes on the same node
 ([regional_window.md](regional_window.md#resources)). A global analysis is slower because

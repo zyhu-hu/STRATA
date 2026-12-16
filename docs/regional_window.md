@@ -2,116 +2,111 @@
 
 STRATA can run on a window of the globe instead of the whole sphere. Only the tiles
 inside the window are predicted. The halo that the tiles at the window's edge need is
-read from a one-tile *ring* around the window, and the ring is filled from outside
-information every 10-minute step. Inside the window STRATA runs freely: nothing nudges
-it.
+read from the *boundary tiles*, the one-tile frame around the window, and the boundary
+tiles are filled from outside information every 10-minute step. Inside the window
+STRATA runs freely: nothing nudges it.
 
-A window of 8 x 8 tiles of 128 px (1,024 x 1,024 cells, about 5,000 km across) has 64
-tiles instead of the globe's 1,536. On one node of 8 H100 GPUs it runs 24 hours in
-about 8 minutes, and a 4 x 4-tile window (about 2,500 km) in about 4 minutes (see
-[Resources](#resources)).
+A window always lies in the middle of one cube face. To put it where the weather is,
+the whole cubed sphere is rotated first: the initial condition and the drivers are
+built on a grid turned so that the centre of face 3 sits on the window's centre, with
+north still north there. The window then never meets a face edge or a cube corner,
+wherever it is on the globe.
 
 ## Run
 
-The README's [Forecasts from ERA5 or ECMWF HRES](../README.md#forecasts-from-era5-or-ecmwf-hres) has the
-stores and the command. A window takes `--region-latlon LAT0,LAT1,LON0,LON1` or
-`--region face,i0,i1,j0,j1` ([Choose a window](#choose-a-window)), an initial condition
-(`--ic-store`) and a driver for its ring (`--driver-stores`, one full-resolution store
-per driver time, built beforehand: [Driver stores](#driver-stores)). Without `--replay`
-STRATA runs freely inside; with it the window's large scales are also replayed to the
-driver ([replay.md](replay.md)).
-
-## Choose a window
-
-`--region face,i0,i1,j0,j1` is a rectangle of tiles (half-open ranges, in units of
-`--tile-size`) on the *plane* of cube face `face`:
-
-- one face; or
-- an equatorial face (0-3) joined to the next equatorial face to the east (`j1` beyond
-  the face's tiles), to the north polar face 5 (`i1` beyond the face's tiles), or to the
-  south polar face 4 (a negative `i0`: `0,-4,4,4,12` is 4 rows on face 4 and 4 on face
-  0; write it `--region=0,-4,4,4,12`).
-
-The ring is every tile that touches the window, edge or corner, on any face. A window
-inside one equatorial face that is flush with its north, east or west edge (for example
-`0,12,16,10,14` with 16 tiles per face side) runs on the plane that joins the neighbour
-holding its ring: the north polar face, the east neighbour, or the west neighbour (as the
-base of an east join). It can be written in either frame, `0,2,6,0,4` or `3,2,6,16,20`.
-A window flush with a face edge its plane does not cross (an equatorial face's south
-edge, a polar face's edge, two edges at a cube corner, or a window as wide as a face)
-takes its ring from the faces beyond that edge; at a cube corner, where three faces
-meet, a corner tile has seven neighbours instead of eight. `scripts/ace/find_region.py`
-finds a window around a point:
+Two steps: build the stores on the rotated grid, then run the window on them.
 
 ```bash
-python scripts/ace/find_region.py --lat 12 --lon 0 --tiles 8 \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc"
+python scripts/ace/build_hres_forecast_stores.py \
+  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
+  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
+  --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
+
+torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
+  --run-name kirk_window \
+  --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
+  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
+  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
+  --region-tiles 8,8 --region-boundary anchored \
+  ... (the other options of the README's command)
 ```
 
-```text
-0,7,15,4,12
-# 8 x 8 tiles, about 5018 km across; corners:
-#   lat   -5.18  lon  337.52
-#   lat   -5.18  lon   22.48
-#   lat   37.15  lon  337.52
-#   lat   37.15  lon   22.48
-```
+`--center=LAT,LON` is the window's centre (write a negative latitude with `=`:
+`--center=-20,150`); `--region-tiles N,M` is its size. Without `--replay` STRATA runs
+freely inside; with it the window's large scales are also replayed to the driver
+([replay.md](replay.md)). The README's
+[Forecasts from ERA5 or ECMWF HRES](../README.md#forecasts-from-era5-or-ecmwf-hres) has
+the full command.
 
-It tries the point's own face first, then the planes that join it to a neighbour, and
-moves the window as little as needed to stay on the plane.
+## The window
 
-### A window from a lat/lon box
+`--region-tiles N,M` predicts N rows (south to north) by M columns (west to east) of
+tiles of `--tile-size` pixels around the centre of face 3. A face is 2,048 x 2,048
+pixels of about 5 km, so a tile of 128 px is about 600 km and a face has 16 x 16
+tiles. The window and its boundary tiles must fit in the face: N and M run from 1 to 14
+at `--tile-size 128`. The first row is `(16 - N) // 2`, the first column likewise, so an
+even count is centred exactly; with an odd count the window sits half a tile south of
+the centre (rows) or west of it (columns). The number of tiles, N x M, must be a
+multiple of the number of GPUs.
 
-`--region-latlon LAT0,LAT1,LON0,LON1` lets the runner choose the window. The box runs
-east from `LON0` to `LON1`, so `170,-170` crosses the dateline. The window holds every
-grid cell of the box with at least `--region-margin-tiles` whole tiles (default 1)
-between them and the driven ring, lies on one plane, and has a multiple of the world
-size of tiles; among those it has the fewest tiles, then the largest margin,
-then the most centred box. The run logs the chosen `--region`, and the output records
-both (`region`, `region_latlon`), so `--region` reproduces it. A box that starts south
-of the equator must be written with `=` (`--region-latlon=-40,-20,140,160`), or the
-command-line parser takes it for an option. To see the window first:
+On the rotated grid the window's rows run north and its columns east at the centre;
+away from the centre they turn, as on any cube face. The window's size on the ground
+does not depend on where it is.
 
-```bash
-python scripts/ace/find_region.py --latlon-box 8,18,-91,-79 --world-size 8 \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc"
-```
+## The rotated grid
 
-```text
-3,8,13,4,12
-# 5 x 8 tiles (40), 1-tile margin, world size 8; corners:
-#   lat    0.02  lon  247.52
-#   lat    0.02  lon  292.48
-#   lat   26.26  lon  247.52
-#   lat   26.26  lon  292.48
-```
+`build_hres_forecast_stores.py --center=LAT,LON` (`screamcast/rotation.py`) builds the
+stores on the native ne1024pg2 grid turned by one rotation: the turn about the polar
+axis that puts the centre of face 3 on longitude LON, then the tilt along that meridian
+that puts it on latitude LAT. Every grid point keeps its index (faces, tiles and the
+flat `ncol` order are unchanged); only its true position moves. In the stores:
 
-South of about 40 degrees the window can cross into the south polar face
-(`--latlon-box=-60,-40,-20,10` gives `0,-4,2,3,11`). A box too large for one plane is
-refused with the reason.
+- `lat` and `lon` are the true positions of the rotated points;
+- the HRES fields are interpolated bilinearly in latitude and longitude from the
+  regular 0.25 deg grid (no remap file), then go through the same steps as `fast_ic`
+  and `hres_ic` (`fast_ic.build_ic`);
+- `phis`, `sgh30` and `landfrac` are the native SCREAM arrays at the nearest native
+  point, as the model regrids its own static fields;
+- `coszr` is computed at the true positions;
+- the attributes `rotation_center` and `rotation_matrix` (the 3 x 3 matrix applied to
+  unit vectors) record the rotation. A store without them is on the native grid.
+
+The runner reads the rotation from `--ic-store` and rotates the padded grid of
+`--grid-tgt` the same way before anything uses it: the model's static fields and
+`coszr`, the halo interpolation, the replay's analysis and the output. Every
+`--driver-stores` store must carry the same rotation, or the run stops at start-up. A
+rotated store needs `--region-tiles`: a global run reads the native grid. Native stores
+(built with `--map`, and every store of `fast_ic` and `hres_ic`) are the identity
+rotation: their window sits at the centre of the native face 3, 0 N 90 W.
+
+The output store keeps the global layout of the rotated grid: cells outside the window
+are NaN, and its `lat`/`lon` are the true positions of each point, so plots need no
+un-rotation. Its attributes carry `region_tiles`, `region` (face, rows and columns of
+the window) and the rotation.
 
 ## The boundary
 
-`--region-boundary anchored` (the default) fills the ring with the initial state plus
-the large-scale change of a *driver* since the start:
+`--region-boundary anchored` (the default) fills the boundary tiles with the initial
+state plus the large-scale change of a *driver* since the start:
 
-    ring(t) = IC + (smooth(D(t)) - smooth(D(t0)))
+    boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))
 
-- `D` is a sequence of states on the SCREAM grid at known valid times, given as
-  one-frame stores (`--driver-stores`, [Driver stores](#driver-stores)). Between two
-  driver times the ring is linear in time.
+- `D` is a sequence of states on the run's grid at known valid times, given as
+  one-frame stores (`--driver-stores`). Between two driver times the boundary is linear
+  in time.
 - `smooth` is a block mean over `--boundary-block` x `--boundary-block` cells (default 8,
-  about 40 km), upsampled back bilinearly. Only the driver's large-scale evolution
-  enters the ring.
-- At `t0` the ring equals the initial state, so the window starts without a jump at its
-  edge. Fine structure locked to the terrain (surface pressure over mountains, 2 m
-  temperature) is kept from the initial state; the driver's own version of it cancels
-  in the difference.
+  about 40 km), upsampled back bilinearly, over the rectangle of the window and its
+  boundary tiles. Only the driver's large-scale evolution enters the boundary.
+- At `t0` the boundary tiles hold the initial state, so the window starts without a
+  jump at its edge. Fine structure locked to the terrain (surface pressure over
+  mountains, 2 m temperature) is kept from the initial state; the driver's own version
+  of it cancels in the difference.
 - If the driver has no state at the initial time, `D(t0)` is the initial condition
   itself.
-- With neither `--ic-store` nor `--driver-stores`, the window starts from and is driven by the SCREAM run in
-  `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours` (default 6). That is a test of
-  the window against a known truth.
+- With neither `--ic-store` nor `--driver-stores`, the window starts from and is driven
+  by the SCREAM run in `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours` (default
+  6), on the native grid. That is a test of the window against a known truth.
 
 Inside the window STRATA runs freely unless `--replay` is set: then the window's large
 scales are also replayed to the same driver every 6 hours ([replay.md](replay.md)).
@@ -119,70 +114,46 @@ scales are also replayed to the same driver every 6 hours ([replay.md](replay.md
 `--region-boundary replicate` extends the window's own edge pixels outward instead. No
 outside information enters, so the edge drifts; use it as a baseline.
 
-The ring needs every input channel in one halo call, so `--region` sets
+The boundary tiles need every input channel in one halo call, so `--region-tiles` sets
 `--halo-channel-chunk 0`. The omega spherical-harmonic high-pass (`--sht-omega-lmax`) is
 a global operator and is switched off. `--pressure-levels` output is not supported yet.
-The output store keeps the global layout; cells outside the window are NaN. Regional
-averages are off by default with `--region`: a window often misses a whole region (a
-window equatorward of `--tropics-lat-deg`, default 23.5, has no extratropics), and the averager refuses an
-empty region at start-up. `--regional-averages` turns them on for a window that covers
-every region; they are then averages over the window.
+Regional averages are off by default with `--region-tiles`: a window often misses a
+whole region (a window equatorward of `--tropics-lat-deg`, default 23.5, has no
+extratropics), and the averager refuses an empty region at start-up.
+`--regional-averages` turns them on for a window that covers every region; they are
+then averages over the window, by the true latitudes and the store's land fraction.
 
 ## Driver stores
 
 The initial condition and the drivers are full-resolution one-frame stores (about 9 GB
-each, see [initial_conditions.md](initial_conditions.md) for the map, statics and L128
-file). They also keep the driver's full-resolution fields to look at.
-
-`scripts/ace/build_hres_forecast_stores.py` builds one store per lead of an HRES
+each, see [initial_conditions.md](initial_conditions.md) for the statics and L128
+file). `scripts/ace/build_hres_forecast_stores.py` builds one store per lead of an HRES
 forecast from ECMWF open data (00 and 12 UTC forecasts from 2024-03-05 12 UTC on) or,
 with `--archive wb2`, from WeatherBench2 (00 and 12 UTC forecasts from 2016 to
-2023-01-10 12 UTC, 6-hourly leads, no `--cache`), with the same steps as `fast_ic` and
-`hres_ic`. The lead-0 store is the HRES analysis and serves as the initial condition:
+2023-01-10 12 UTC, 6-hourly leads, no `--cache`). The lead-0 store is the HRES analysis
+and serves as the initial condition. If the AWS bucket answers HTTP 503 (`SlowDown`),
+read the same files from ECMWF's Google Cloud mirror with
+`--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
 
-```bash
-python scripts/ace/build_hres_forecast_stores.py \
-  --init 2025-08-15T12 --leads 0 6 12 18 24 --tag-prefix erin \
-  --out-dir "$WORK/ics" --cache "$WORK/grib" \
-  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
-  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
-  --vert "$WORK/vert_coord_E3SM_L128.nc"
-```
+`--driver-stores` takes the stores in any order; their `initial_time` attributes are
+the valid times. The drivers must cover the run: the last step reads the boundary tiles
+at `(n_steps - 1) x 10` minutes. Each driver store is loaded once at the start, as the
+initial condition is (the full globe, then cut to the window and its boundary tiles),
+so start-up grows with the number of drivers.
 
-If the AWS bucket answers HTTP 503 (`SlowDown`), read the same files from ECMWF's
-Google Cloud mirror with `--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
-
-Other drivers are built one store per time: `hres_ic` for the 6-hourly HRES analyses of
-2016-2022 in WeatherBench2's `hres_t0` (a hindcast), `fast_ic` for ERA5 hours, for
-example `python -m screamcast.initial_conditions.hres_ic --timestamp
-2022-09-26T12:00:00 --tag ian_2022092612 ...` for each time of the run.
-
-Then run the window with the stores. `--driver-stores` takes the stores in any order;
-their `initial_time` attributes are the valid times:
-
-```bash
-torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
-  --run-name erin_window_stores \
-  --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
-  --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_erin_f000.zarr" \
-  --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_erin_f0*.zarr \
-  --region "$(python scripts/ace/find_region.py --lat 25 --lon -70 --tiles 8 \
-      --latlon $AUX_DATA_ROOT/latlon_ne1024pg2.nc | head -1)" \
-  ... (the other options of the README's command)
-```
-
-The drivers must cover the run: the last step reads the ring at `(n_steps - 1) x 10`
-minutes.
+`fast_ic` (ERA5) and `hres_ic` (HRES analyses) build native-grid stores only, so a
+window driven by them sits at 0 N 90 W.
 
 ## Resources
 
-Measured on one node of 8 NVIDIA H100 80 GB GPUs (2026-11-17), Hurricane Helene with
-the HRES forecast of 2024-09-25 12 UTC as the driver (5 stores, +0 to +24 h). The
-8 x 8-tile window is `3,9,17,5,13` (it reaches one tile row into the north polar face);
-the 4 x 4-tile window is `3,10,14,7,11`, all on face 3. Building the 5 HRES stores
-(`build_hres_forecast_stores.py`, one GPU, downloads included) took 134 s.
+Not yet measured on the rotated grid. The numbers below are from the earlier native-grid
+windows (`--region face,i0,i1,j0,j1`, since removed), on one node of 8 NVIDIA H100 80 GB
+GPUs (2026-11-17), Hurricane Helene with the HRES forecast of 2024-09-25 12 UTC as the
+driver (5 stores, +0 to +24 h). The per-step cost depends on the number of tiles, not
+on where the window is. Building the 5 HRES stores (`build_hres_forecast_stores.py
+--map`, one GPU, downloads included) took 134 s.
 
-| Step | 8 x 8 tiles (64) | 4 x 4 tiles (16) |
+| Step (native-grid windows) | 8 x 8 tiles (64) | 4 x 4 tiles (16) |
 |---|---|---|
 | Start-up: container, model, halo plan, initial condition and 5 drivers | about 3 min | about 2 min |
 | 24 h (144 steps), eager (`TORCH_COMPILE_DISABLE=1`) | 6 min 45 s (2.8 s per step) | not measured |
@@ -193,21 +164,19 @@ the 4 x 4-tile window is `3,10,14,7,11`, all on face 3. Building the 5 HRES stor
 These windows also fit in one GPU's memory, but then all their tiles run on it: expect
 several times the per-step times above.
 
-Each driver store is loaded once at the start, as the initial condition is (the full
-globe, then cut to the window and its ring), so start-up grows with the number of
-drivers.
-
 ## How it works
 
 - `RegionalTileTopology` (`screamcast/regional_topology.py`), the `TileTopology` of a
-  window, predicts only the window's tiles and spreads them over the ranks. `ring_tiles`
-  is the one-tile ring around them.
+  window, predicts only the window's tiles and spreads them over the ranks.
+  `boundary_tiles` is the one-tile frame around them, on the same face.
 - The halo exchange is the global one with its KNN source indices remapped onto the
-  window + ring tiles, so with the true state in the ring every padded window tile is
-  the global run's, bit for bit (`tests/test_regional.py`).
-- The halo adjoint drops the contributions of predictions made over the ring, which is
-  never predicted; points next to the window edge are normalised by the window's own
-  weights, so a constant field still round-trips.
+  window and boundary tiles, so with the true state in the boundary tiles every padded
+  window tile is the global run's, bit for bit (`tests/test_regional.py`). The KNN
+  interpolation works on distances on the sphere, so a rotated grid gives the window
+  the same halo.
+- The halo adjoint drops the contributions of predictions made over the boundary tiles,
+  which are never predicted; points next to the window edge are normalised by the
+  window's own weights, so a constant field still round-trips.
 - With the global run's own states as the driver (no smoothing), the window reproduces
   the global run (`test_a_perfect_boundary_reproduces_the_global_run`).
 
@@ -217,19 +186,7 @@ drivers.
   at its edge on a few cases, not for forecast skill.
 - At the window edge the large scale is the driver's, smoothed; inside it is STRATA's
   own. Expect a narrow seam where the two meet.
-- A window lies on one plane: it cannot join three faces (a window across a cube
-  corner). Its ring can: next to a face edge the plane does not cross, the ring comes
-  from the faces beyond, and the anchored ring's `smooth` is taken on each face apart
-  (`RegionalTileTopology.ring_pieces`), so its block means do not blend across that
-  edge; the halo reads only the ring pixels within about the halo width (16 px) of the window. `--region-boundary
-  replicate` needs the ring on the plane and refuses such windows.
-- Windows flush with a south edge, a polar face's edge or a cube corner are checked
-  on a toy cube (the halo equals the global halo bit for bit, and a perfect driver
-  reproduces the global run). With STRATA, four 4 x 4-tile windows ran 12 h each on one
-  node of 8 H100 GPUs (2026-11-24), replayed to the HRES forecast of 2024-09-25 12 UTC:
-  flush with face 3's south edge (`3,0,4,7,11`), at the corner of faces 3, 0 and 4
-  (`3,0,4,12,16`, 19 ring tiles), across the south join (`3,-2,2,7,11`) and flush with
-  an edge of the north polar face (`5,0,4,6,10`). Each stayed finite and plausible in
-  the window (and NaN outside). Their skill was not measured. (These runs built their
-  initial condition and driver during the run, with a path since removed in favour of
-  stores.)
+- On the rotated grid the initial condition and the drivers are interpolated bilinearly
+  from the 0.25 deg HRES grid instead of the conservative map of the native grid, and the
+  SCREAM statics are taken from the nearest native point.
+- `fast_ic` and `hres_ic` build native-grid stores only.
