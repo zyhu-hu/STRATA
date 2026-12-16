@@ -15,7 +15,8 @@
 """Regional runs: a rectangle of tiles inside one cube face.
 
 ``RegionalTileTopology`` is the ``TileTopology`` of a run that predicts only the tiles
-of a window, a rectangle of tiles whose one-tile ring lies on the same face.
+of a window, a rectangle of tiles whose one-tile frame of boundary tiles lies on the same
+face.
 ``centred_region`` places an ``N x M``-tile window around the centre of ``WINDOW_FACE``,
 which the rotated grid of ``screamcast.rotation`` puts on the window's centre.
 """
@@ -49,12 +50,12 @@ def centred_region(n_rows: int, n_cols: int, tiles_per_dim: int) -> Region:
     """The ``n_rows x n_cols``-tile window around the centre of ``WINDOW_FACE``: first
     row ``(tiles_per_dim - n_rows) // 2``, first column likewise. With an odd count on
     an even face (or the reverse) the window sits half a tile off centre toward the
-    lower index: south for rows, west for columns. The window and its one-tile ring
-    must fit inside the face: ``1 <= n_rows, n_cols <= tiles_per_dim - 2``."""
+    lower index: south for rows, west for columns. The window and its boundary
+    tiles must fit inside the face: ``1 <= n_rows, n_cols <= tiles_per_dim - 2``."""
     limit = tiles_per_dim - 2
     if not (1 <= n_rows <= limit and 1 <= n_cols <= limit):
         raise ValueError(
-            f"--region-tiles {n_rows},{n_cols}: a window with its one-tile ring must "
+            f"--region-tiles {n_rows},{n_cols}: a window with its boundary tiles must "
             f"fit in a face of {tiles_per_dim} x {tiles_per_dim} tiles (1 to {limit} "
             "per side)"
         )
@@ -68,7 +69,7 @@ class RegionalTileTopology(TileTopology):
     """A ``TileTopology`` restricted to a window: only the tiles of ``region`` (``(face,
     i0, i1, j0, j1)``, tiles, half-open) are predicted and distributed over the ranks,
     row-major; ``global_tiles``, ``total_tiles`` and ``local_tiles`` refer to them.
-    ``ring_tiles`` are the one-tile ring around the window on the same face: not
+    ``boundary_tiles`` are the one-tile frame around the window on the same face: not
     predicted, they only supply the halo sources at the window edge. Boxes are in pixels
     of the face."""
 
@@ -85,7 +86,7 @@ class RegionalTileTopology(TileTopology):
             0 <= face < self.n_faces and 1 <= i0 < i1 <= last and 1 <= j0 < j1 <= last
         ):
             raise ValueError(
-                f"region {self.region}: the window and its one-tile ring must lie inside "
+                f"region {self.region}: the window and its boundary tiles must lie inside "
                 f"one face of {self.tiles_per_dim} x {self.tiles_per_dim} tiles"
             )
         super().__post_init__()
@@ -102,8 +103,8 @@ class RegionalTileTopology(TileTopology):
         return [(face, i, j) for i in range(i0, i1) for j in range(j0, j1)]
 
     @property
-    def ring_tiles(self) -> list[Tile]:
-        """The one-tile ring around the window, row-major."""
+    def boundary_tiles(self) -> list[Tile]:
+        """The one-tile frame around the window, row-major."""
         face, i0, i1, j0, j1 = self.region
         return [
             (face, i, j)
@@ -119,13 +120,14 @@ class RegionalTileTopology(TileTopology):
         return face, i0 * ts, i1 * ts, j0 * ts, j1 * ts
 
     def outer_pixel_box(self) -> Region:
-        """``(face, r0, r1, c0, c1)``: the window and its ring in pixels (half-open)."""
+        """``(face, r0, r1, c0, c1)``: the window and its boundary tiles in pixels
+        (half-open)."""
         face, r0, r1, c0, c1 = self.region_pixel_box()
         ts = self.tile_size
         return face, r0 - ts, r1 + ts, c0 - ts, c1 + ts
 
     def outer_box(self, x: torch.Tensor) -> torch.Tensor:
-        """A copy of the window and its ring cut out of ``(..., 6, n, n)`` face-major
+        """A copy of the window and its boundary tiles cut out of ``(..., 6, n, n)`` face-major
         fields (a copy, so the fields can be freed)."""
         face, r0, r1, c0, c1 = self.outer_pixel_box()
         return x[..., face, r0:r1, c0:c1].clone()

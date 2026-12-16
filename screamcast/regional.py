@@ -15,19 +15,20 @@
 """Limited-area (regional window) STRATA rollouts.
 
 A regional run predicts only the tiles of a ``RegionalTileTopology``: a rectangle of
-tiles inside one cube face. The halo of the tiles at the window edge reads the one-tile
-``ring`` around the window, on the same face. Its values come from a ring source:
+tiles inside one cube face. The halo of the tiles at the window edge reads the
+*boundary tiles*, the one-tile frame around the window on the same face. Their values
+come from a boundary source:
 
 - ``AnchoredBoundary``: the initial state plus the change of a driver since the start,
-  ``ring(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of states on
+  ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of states on
   the SCREAM grid at known valid times (for example ECMWF HRES forecasts built with
   ``scripts/ace/build_hres_forecast_stores.py``); ``smooth`` is an ``n x n`` block mean
-  followed by bilinear upsampling over the window and its ring, so only the driver's
-  large-scale evolution enters. At ``t0`` the ring is the initial state, so the window
+  followed by bilinear upsampling over the window and its boundary tiles, so only the driver's
+  large-scale evolution enters. At ``t0`` the boundary tiles hold the initial state, so the window
   starts without a jump at its edge, and terrain-locked fine structure of the initial
   state (surface pressure over orography, 2 m temperature) is kept. Inside the window
   STRATA runs freely.
-- ``ReplicateRing``: the window's own edge pixels extended outward. No outside
+- ``ReplicateBoundary``: the window's own edge pixels extended outward. No outside
   information enters; useful as a baseline.
 """
 
@@ -53,8 +54,8 @@ def smooth(box: torch.Tensor, n: int) -> torch.Tensor:
     return fine.to(box.dtype).reshape(*lead, H, W)
 
 
-class ReplicateRing:
-    """Ring source that extends the window's edge pixels outward (free boundary)."""
+class ReplicateBoundary:
+    """Boundary source that extends the window's edge pixels outward (free boundary)."""
 
     def __init__(self, topology: RegionalTileTopology) -> None:
         self.topology = topology
@@ -67,17 +68,17 @@ class ReplicateRing:
         lead = box.shape[:-2]
         padded = F.pad(box.reshape(-1, 1, H, W), (ts, ts, ts, ts), mode="replicate")
         padded = padded.reshape(*lead, H + 2 * ts, W + 2 * ts)
-        return topo.box_to_tiles(padded, topo.ring_tiles, (r0 - ts, c0 - ts))
+        return topo.box_to_tiles(padded, topo.boundary_tiles, (r0 - ts, c0 - ts))
 
 
 class AnchoredBoundary:
-    """Ring values anchored at the initial state: ``IC + (smooth(D(t)) - smooth(D(t0)))``.
+    """Boundary-tile values anchored at the initial state: ``IC + (smooth(D(t)) - smooth(D(t0)))``.
 
     ``ic_box``, ``driver0`` and every driver given to ``add`` are ``(C, H, W)`` boxes of
-    the window and its ring (``RegionalTileTopology.outer_box``), in the model's input
+    the window and its boundary tiles (``RegionalTileTopology.outer_box``), in the model's input
     channel order. ``driver0`` is the driver at the initial time; ``add(h, box)`` adds
     the driver ``h`` hours later. ``time_h`` (set by the caller before each step)
-    selects the linear-in-time blend of the two driver states around it. Ring calls
+    selects the linear-in-time blend of the two driver states around it. Calls
     need every channel at once (``--halo-channel-chunk 0``).
     """
 
@@ -96,21 +97,23 @@ class AnchoredBoundary:
         self.shape = (ic_box.shape[0], r1 - r0, c1 - c0)
         if tuple(ic_box.shape) != self.shape:
             raise ValueError(
-                f"IC box {tuple(ic_box.shape)} is not the {self.shape} window and ring"
+                f"IC box {tuple(ic_box.shape)} is not the {self.shape} window and boundary"
             )
         self.topology = topology
         self.block = int(block)
         self.device = device
         self.channel_chunk = int(channel_chunk)
         self.hours: list[float] = []
-        self.ring: dict[float, torch.Tensor] = {}
-        self._ring_ic = topology.box_to_tiles(ic_box, topology.ring_tiles, self.origin)
-        self._base = self._smooth_ring(driver0)
+        self.by_hour: dict[float, torch.Tensor] = {}
+        self._boundary_ic = topology.box_to_tiles(
+            ic_box, topology.boundary_tiles, self.origin
+        )
+        self._base = self._smooth_boundary(driver0)
         self.add(0.0, driver0)
         self.time_h = 0.0
 
-    def _smooth_ring(self, box: torch.Tensor) -> torch.Tensor:
-        """``smooth`` of the box on the ring tiles, ``(C, n_ring, ts, ts)``, a few
+    def _smooth_boundary(self, box: torch.Tensor) -> torch.Tensor:
+        """``smooth`` of the box on the boundary tiles, ``(C, n_boundary, ts, ts)``, a few
         channels at a time to bound memory."""
         if tuple(box.shape) != self.shape:
             raise ValueError(
@@ -121,7 +124,7 @@ class AnchoredBoundary:
             [
                 topo.box_to_tiles(
                     smooth(box[c : c + self.channel_chunk], self.block),
-                    topo.ring_tiles,
+                    topo.boundary_tiles,
                     self.origin,
                 )
                 for c in range(0, box.shape[0], self.channel_chunk)
@@ -132,14 +135,14 @@ class AnchoredBoundary:
     def add(self, h: float, box: torch.Tensor) -> None:
         """Add the driver state ``h`` hours after the initial time."""
         h = float(h)
-        ring = self._ring_ic + (self._smooth_ring(box) - self._base)
-        if not torch.isfinite(ring).all():
-            raise ValueError(f"boundary ring at +{h} h is not finite")
-        self.ring[h] = ring.to(self.device)
-        self.hours = sorted(self.ring)
+        values = self._boundary_ic + (self._smooth_boundary(box) - self._base)
+        if not torch.isfinite(values).all():
+            raise ValueError(f"boundary tiles at +{h} h are not finite")
+        self.by_hour[h] = values.to(self.device)
+        self.hours = sorted(self.by_hour)
 
-    def ring_at(self, t: float) -> torch.Tensor:
-        """The ring at ``t`` hours, linear in time between driver states."""
+    def boundary_at(self, t: float) -> torch.Tensor:
+        """The boundary tiles at ``t`` hours, linear in time between driver states."""
         if not self.hours[0] <= t <= self.hours[-1]:
             raise ValueError(
                 f"no boundary driver around +{t:.2f} h (drivers at {self.hours} h)"
@@ -147,16 +150,16 @@ class AnchoredBoundary:
         lo = max(h for h in self.hours if h <= t)
         hi = min(h for h in self.hours if h >= t)
         if hi == lo:
-            return self.ring[lo]
+            return self.by_hour[lo]
         a = (t - lo) / (hi - lo)
-        return (1.0 - a) * self.ring[lo] + a * self.ring[hi]
+        return (1.0 - a) * self.by_hour[lo] + a * self.by_hour[hi]
 
     def __call__(self, gathered: torch.Tensor) -> torch.Tensor:
-        ring = self.ring_at(self.time_h)
+        values = self.boundary_at(self.time_h)
         lead = gathered.shape[:-3]
-        if lead[-1] != ring.shape[0]:
+        if lead[-1] != values.shape[0]:
             raise ValueError(
-                "the anchored ring needs every input channel in one halo call "
+                "the anchored boundary needs every input channel in one halo call "
                 "(run with --halo-channel-chunk 0)"
             )
-        return ring.expand(*lead, *ring.shape[-3:])
+        return values.expand(*lead, *values.shape[-3:])

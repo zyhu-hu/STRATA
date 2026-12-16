@@ -90,7 +90,7 @@ from screamcast.horizontal_regridding import (
     UnstructuredToLatLonRegridder,
 )
 from screamcast.omega_filter import low_pass
-from screamcast.regional import AnchoredBoundary, ReplicateRing
+from screamcast.regional import AnchoredBoundary, ReplicateBoundary
 from screamcast.regional_averages import (
     RegionalAverager,
     load_grid_area_face,
@@ -291,7 +291,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "to east) of tiles around the centre of cube face 3, the window's centre "
             "on the grid of the stores (build_hres_forecast_stores.py --center=LAT,LON "
             "puts it on LAT,LON; native stores leave it at 0 N 90 W). The one-tile "
-            "ring around the window must fit in the face: 1 <= N, M <= tiles per "
+            "frame of boundary tiles must fit in the face: 1 <= N, M <= tiles per "
             "face side - 2 (14 at --tile-size 128). With an odd count the window sits "
             "half a tile south (rows) or west (columns) of the centre. Needs "
             "--correction none (see docs/regional_window.md)."
@@ -330,7 +330,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=6,
         help=(
-            "Driver interval of the anchored ring when the driver is read from "
+            "Driver interval of the anchored boundary when the driver is read from "
             "SCREAM_MAIN_ZARR_PATH."
         ),
     )
@@ -340,7 +340,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=8,
         help=(
             "Block size (px) of the driver smoothing: block means, then bilinear "
-            "upsampling, so only the driver's large-scale change enters the ring. "
+            "upsampling, so only the driver's large-scale change enters the boundary tiles. "
             "1 uses the driver at full resolution."
         ),
     )
@@ -378,7 +378,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Comma-separated input variables that receive the increment, all levels "
             "of each (strata_v1: any of the default; e.g. leave out omega or T_2m). "
             "Diagnostics such as ps are not inputs and cannot be replayed. The "
-            "anchored ring of a window drives every input variable regardless."
+            "anchored boundary of a window drives every input variable regardless."
         ),
     )
     parser.add_argument(
@@ -927,7 +927,7 @@ def build_anchored_boundary(
     device: torch.device,
     on_driver=None,
 ) -> AnchoredBoundary:
-    """The anchored ring of a regional run. ``on_driver(hours, full_faces)`` sees every
+    """The anchored boundary of a regional run. ``on_driver(hours, full_faces)`` sees every
     driver state as it is loaded (the replay takes its targets from them)."""
     hours = [d[0] for d in drivers]
     needed = (n_steps - 1) * dt_hours  # the last step pads the state at this time
@@ -1114,11 +1114,11 @@ def main() -> None:
         topology = RegionalTileTopology(**topology_args, region=region)
         logger.info(
             "REGIONAL window --region-tiles %s (face, rows, cols: %s): %d tiles, "
-            "%d ring tiles, boundary=%s",
+            "%d boundary tiles, boundary=%s",
             args.region_tiles,
             region,
             topology.total_tiles,
-            len(topology.ring_tiles),
+            len(topology.boundary_tiles),
             args.region_boundary,
         )
     else:
@@ -1603,14 +1603,14 @@ def main() -> None:
                 on_driver=replay_target,
             )
             del ic_box
-            halo_exchange.ring_source = boundary
+            halo_exchange.boundary_source = boundary
 
             def before_step(step_index: int) -> None:
                 boundary.time_h = step_index * dt_hours
 
         else:
             del full_faces
-            halo_exchange.ring_source = ReplicateRing(topology)
+            halo_exchange.boundary_source = ReplicateBoundary(topology)
     else:
         x0, coords = fetch_local_tiles(
             ds,

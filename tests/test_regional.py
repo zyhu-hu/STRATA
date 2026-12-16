@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Regional window rollout: invariants of the window topology, the halo and adjoint on
-the window, the ring sources and the writer.
+the window, the boundary sources and the writer.
 
 The toy grid is a real gnomonic equiangular cube with its halo extension, so the KNN
 halo copies intra-face points exactly as on ne1024pg2, in ne1024pg2's face layout
@@ -34,7 +34,7 @@ from screamcast.distributed_halo import (
     NormalizedHaloAdjoint,
     TileTopology,
 )
-from screamcast.regional import AnchoredBoundary, ReplicateRing, smooth
+from screamcast.regional import AnchoredBoundary, ReplicateBoundary, smooth
 from screamcast.regional_topology import (
     WINDOW_FACE,
     RegionalTileTopology,
@@ -126,18 +126,18 @@ def _kbd_window(topology) -> torch.Tensor:
     return (w[:, None] * w[None, :]).float()
 
 
-def _ring_from(field: torch.Tensor, topology: TileTopology):
-    """Ring source serving the ring tiles of a full-cube field ``(C, 6, F, F)``."""
+def _boundary_from(field: torch.Tensor, topology: TileTopology):
+    """Boundary source serving the boundary tiles of a full-cube field ``(C, 6, F, F)``."""
 
     def source(gathered):
-        ring = torch.stack(
+        values = torch.stack(
             [
                 field[:, f, i * TILE : (i + 1) * TILE, j * TILE : (j + 1) * TILE]
-                for f, i, j in topology.ring_tiles
+                for f, i, j in topology.boundary_tiles
             ],
             dim=1,
         )
-        return ring.expand(*gathered.shape[:-3], *ring.shape[-3:])
+        return values.expand(*gathered.shape[:-3], *values.shape[-3:])
 
     return source
 
@@ -183,7 +183,7 @@ def test_an_odd_window_sits_half_a_tile_south_and_west_of_the_centre(grid):
 def _touching_by_distance(topo) -> set:
     """Tiles of any face whose centre lies within 1.6 tile widths (on the face grid's
     great circles) of a window tile centre: the tiles sharing an edge or a corner. From
-    the toy grid's lat/lon, not from the tile indices ``ring_tiles`` uses."""
+    the toy grid's lat/lon, not from the tile indices ``boundary_tiles`` uses."""
     lat, lon = (torch.deg2rad(g).numpy() for g in _cube_latlon(FACE // TILE, 0))
     xyz = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
     step = np.arccos(np.clip((xyz[:, 3, 2, 2] * xyz[:, 3, 2, 3]).sum(), -1, 1))
@@ -201,16 +201,16 @@ def _touching_by_distance(topo) -> set:
     return out
 
 
-def test_the_ring_is_every_tile_touching_the_window_on_the_same_face(size):
+def test_the_boundary_tiles_are_every_tile_touching_the_window_on_its_face(size):
     topo = _topology(size)
     n, m = size
     assert topo.total_tiles == n * m == len(set(topo.global_tiles))
-    assert set(topo.ring_tiles) == _touching_by_distance(topo)
-    assert len(topo.ring_tiles) == (n + 2) * (m + 2) - n * m
-    assert {f for f, _, _ in topo.global_tiles + topo.ring_tiles} == {WINDOW_FACE}
+    assert set(topo.boundary_tiles) == _touching_by_distance(topo)
+    assert len(topo.boundary_tiles) == (n + 2) * (m + 2) - n * m
+    assert {f for f, _, _ in topo.global_tiles + topo.boundary_tiles} == {WINDOW_FACE}
 
 
-def test_a_window_whose_ring_leaves_the_face_is_refused():
+def test_a_window_whose_boundary_tiles_leave_the_face_is_refused():
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
     for region in ((3, 0, 2, 1, 3), (3, 1, 3, 4, 6), (3, 2, 2, 1, 3), (6, 1, 2, 1, 2)):
         with pytest.raises(ValueError, match="inside"):
@@ -219,7 +219,7 @@ def test_a_window_whose_ring_leaves_the_face_is_refused():
 
 def test_boxes_and_tiles_round_trip(size):
     """Tiles placed into the window box equal the face's pixels there, and cut back
-    out they are the tiles again; the outer box is the window and its ring."""
+    out they are the tiles again; the outer box is the window and its boundary tiles."""
     topo = _topology(size)
     field = torch.randn(2, 6, FACE, FACE)
     face, r0, r1, c0, c1 = topo.region_pixel_box()
@@ -236,21 +236,21 @@ def test_boxes_and_tiles_round_trip(size):
     assert torch.equal(
         outer, field[:, face, r0 - TILE : r1 + TILE, c0 - TILE : c1 + TILE]
     )
-    ring = topo.box_to_tiles(outer, topo.ring_tiles, (r0 - TILE, c0 - TILE))
-    assert torch.equal(ring, _tiles(field, topo.ring_tiles)[0])
+    frame = topo.box_to_tiles(outer, topo.boundary_tiles, (r0 - TILE, c0 - TILE))
+    assert torch.equal(frame, _tiles(field, topo.boundary_tiles)[0])
 
 
 # ---------------------------------------------------------------- halo + adjoint
 
 
 def test_regional_halo_equals_global_halo(grid, size):
-    """With the true field in the ring, every padded window tile is the global one, bit
+    """With the true field in the boundary tiles, every padded window tile is the global one, bit
     for bit."""
     g_topo, r_topo = _topology(None), _topology(size)
     g_halo, r_halo = _halo(g_topo, grid), _halo(r_topo, grid)
     field = torch.randn(3, 6, FACE, FACE)
     g_pad = g_halo(_tiles(field, g_topo.global_tiles))
-    r_halo.ring_source = _ring_from(field, r_topo)
+    r_halo.boundary_source = _boundary_from(field, r_topo)
     r_pad = r_halo(_tiles(field, r_topo.global_tiles))
     index = [g_topo.global_tiles.index(t) for t in r_topo.global_tiles]
     assert torch.equal(r_pad, g_pad[:, :, index])
@@ -273,7 +273,7 @@ def test_a_rotated_grid_gives_the_window_the_same_halo(grid):
     pads = []
     for g in (grid, rotated):
         halo = _halo(topo, g)
-        halo.ring_source = _ring_from(field, topo)
+        halo.boundary_source = _boundary_from(field, topo)
         pads.append(halo(_tiles(field, topo.global_tiles)))
     torch.testing.assert_close(pads[1], pads[0], rtol=0, atol=1e-4)
 
@@ -306,13 +306,15 @@ def test_regional_adjoint_matches_global_away_from_the_edge(grid, size):
     dist = _tiles(dist, r_topo.global_tiles)[0, 0]
     deep, strip = dist >= HALO, dist < HALO
     torch.testing.assert_close(r[..., deep], g[..., deep], rtol=1e-6, atol=1e-6)
-    assert not torch.allclose(r[..., strip], g[..., strip])  # the ring mattered there
+    assert not torch.allclose(
+        r[..., strip], g[..., strip]
+    )  # the boundary tiles mattered there
 
 
-# ---------------------------------------------------------------- ring sources
+# ---------------------------------------------------------------- boundary sources
 
 
-def test_replicate_ring_extends_the_edge_pixels(size):
+def test_replicate_boundary_extends_the_edge_pixels(size):
     topo = _topology(size)
     face, r0, r1, c0, c1 = topo.region_pixel_box()
     rows = torch.arange(FACE, dtype=torch.float32)[:, None]
@@ -320,9 +322,9 @@ def test_replicate_ring_extends_the_edge_pixels(size):
     inside = 1000 * rows + cols  # f = 1000 r + c on the face
     clamped = 1000 * rows.clamp(r0, r1 - 1) + cols.clamp(c0, c1 - 1)
     gathered = _tiles(inside.expand(2, 6, FACE, FACE), topo.global_tiles)[0]
-    ring = ReplicateRing(topo)(gathered)
-    expect = _tiles(clamped.expand(2, 6, FACE, FACE), topo.ring_tiles)[0]
-    assert torch.equal(ring, expect)
+    values = ReplicateBoundary(topo)(gathered)
+    expect = _tiles(clamped.expand(2, 6, FACE, FACE), topo.boundary_tiles)[0]
+    assert torch.equal(values, expect)
 
 
 class _StencilModel:
@@ -372,7 +374,7 @@ def test_regional_writer_writes_only_the_window(size):
     assert (store["U"] == -1.0).all() and (store["ps"] == -1.0).all()
 
 
-# ---------------------------------------------------------------- anchored ring
+# ---------------------------------------------------------------- anchored boundary
 
 
 def _field(channels=2, seed=0):
@@ -380,13 +382,13 @@ def _field(channels=2, seed=0):
     return torch.randn(channels, 6, FACE, FACE, generator=g)
 
 
-def _ring_slices(field, topo):
-    """The ring tiles of a face-major field ``(C, 6, F, F)``: ``(C, n_ring, ts, ts)``."""
-    return _tiles(field, topo.ring_tiles)[0]
+def _boundary_slices(field, topo):
+    """The boundary tiles of a face-major field ``(C, 6, F, F)``: ``(C, n_boundary, ts, ts)``."""
+    return _tiles(field, topo.boundary_tiles)[0]
 
 
 def _anchored(size, ic, drivers, block):
-    """The anchored ring with the IC and the drivers given as face-major fields."""
+    """The anchored boundary with the IC and the drivers given as face-major fields."""
     topo = _topology(size)
     boundary = AnchoredBoundary(
         topology=topo,
@@ -401,15 +403,15 @@ def _anchored(size, ic, drivers, block):
     return topo, boundary
 
 
-def test_anchored_ring_starts_at_the_initial_state(size):
+def test_anchored_boundary_starts_at_the_initial_state(size):
     ic = _field(seed=1)
     drivers = {0.0: _field(seed=2), 6.0: _field(seed=3)}
     topo, boundary = _anchored(size, ic, drivers, block=8)
-    assert torch.equal(boundary.ring_at(0.0), _ring_slices(ic, topo))
+    assert torch.equal(boundary.boundary_at(0.0), _boundary_slices(ic, topo))
 
 
-def test_anchored_ring_blends_the_bracketing_drivers(size):
-    """With drivers at 0, 6 and 12 h (added out of order), the ring at t is the IC plus
+def test_anchored_boundary_blends_the_bracketing_drivers(size):
+    """With drivers at 0, 6 and 12 h (added out of order), the boundary tiles at t are the IC plus
     the change to the linear blend of the two drivers around t."""
     ic = _field(seed=1)
     d = {h: _field(seed=2 + k) for k, h in enumerate((0.0, 12.0, 6.0))}
@@ -421,20 +423,20 @@ def test_anchored_ring_blends_the_bracketing_drivers(size):
         12.0: (6.0, 12.0, 1.0),
     }.items():
         blend = (1 - w) * d[a] + w * d[b]
-        expect = _ring_slices(ic + (blend - d[0.0]), topo)
-        torch.testing.assert_close(boundary.ring_at(t), expect, rtol=0, atol=1e-5)
+        expect = _boundary_slices(ic + (blend - d[0.0]), topo)
+        torch.testing.assert_close(boundary.boundary_at(t), expect, rtol=0, atol=1e-5)
     with pytest.raises(ValueError, match="no boundary driver"):
-        boundary.ring_at(12.5)
+        boundary.boundary_at(12.5)
 
 
-def test_a_uniform_driver_change_shifts_the_ring_uniformly(size):
+def test_a_uniform_driver_change_shifts_the_boundary_uniformly(size):
     """A spatially uniform change of +2.5 passes the smoothing unchanged."""
     ic = _field(seed=1)
     d0 = _field(seed=2)
     topo, boundary = _anchored(size, ic, {0.0: d0, 6.0: d0 + 2.5}, block=8)
     torch.testing.assert_close(
-        boundary.ring_at(6.0) - boundary.ring_at(0.0),
-        torch.full_like(boundary.ring_at(0.0), 2.5),
+        boundary.boundary_at(6.0) - boundary.boundary_at(0.0),
+        torch.full_like(boundary.boundary_at(0.0), 2.5),
         rtol=0,
         atol=1e-5,
     )
@@ -443,7 +445,7 @@ def test_a_uniform_driver_change_shifts_the_ring_uniformly(size):
 def test_a_driver_box_of_the_wrong_size_is_refused():
     topo = _topology((2, 2))
     ic = topo.outer_box(_field(seed=1))
-    with pytest.raises(ValueError, match="window and ring"):
+    with pytest.raises(ValueError, match="window and boundary"):
         AnchoredBoundary(
             topology=topo, ic_box=ic[:, 1:], driver0=ic, block=8, device="cpu"
         )
@@ -469,7 +471,7 @@ def test_smooth_keeps_constants_and_removes_grid_scale_noise():
 
 
 def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
-    """Drivers taken from the global run itself, unsmoothed: the anchored ring is the
+    """Drivers taken from the global run itself, unsmoothed: the anchored boundary is the
     global state, so the window evolves exactly as the global run does."""
     g_topo, r_topo = _topology(None), _topology(size)
     g_halo, r_halo = _halo(g_topo, grid), _halo(r_topo, grid)
@@ -493,7 +495,7 @@ def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
     )
     for h in range(1, 4):
         boundary.add(float(h), box(states[h]))
-    r_halo.ring_source = boundary
+    r_halo.boundary_source = boundary
     index = [g_topo.global_tiles.index(t) for t in r_topo.global_tiles]
     x = states[0][:, :, index]
     for h in range(3):
