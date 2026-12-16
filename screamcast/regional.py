@@ -216,10 +216,6 @@ class AnchoredBoundary:
     boxes)`` adds the driver ``h`` hours later. ``time_h`` (set by the caller before
     each step) selects the linear-in-time blend of the two driver states around it.
     Ring calls need every channel at once (``--halo-channel-chunk 0``).
-
-    A driver may also come as the ``block x block`` means of each piece, ``(C,
-    H/block, W/block)`` (``driver0_blocks``, ``add_blocks``; the on-the-fly targets of
-    ``replay_targets``): ``smooth`` is those means upsampled.
     """
 
     def __init__(
@@ -227,14 +223,11 @@ class AnchoredBoundary:
         *,
         topology: TileTopology,
         ic_boxes: list[torch.Tensor],
+        driver0: list[torch.Tensor],
         block: int,
         device: torch.device,
-        driver0: list[torch.Tensor] | None = None,
-        driver0_blocks: list[torch.Tensor] | None = None,
         channel_chunk: int = 16,
     ) -> None:
-        if (driver0 is None) == (driver0_blocks is None):
-            raise ValueError("give the initial driver as driver0 or driver0_blocks")
         pieces = topology.ring_pieces
         if len(ic_boxes) != len(pieces):
             raise ValueError(f"{len(ic_boxes)} IC boxes for {len(pieces)} ring pieces")
@@ -245,17 +238,13 @@ class AnchoredBoundary:
                 raise ValueError(f"IC box {tuple(box.shape)} is not a {shape} ring box")
         self.topology = topology
         self.pieces = pieces
-        self.dtype = ic_boxes[0].dtype
         self.block = int(block)
         self.device = device
         self.channel_chunk = int(channel_chunk)
         self.hours: list[float] = []
         self.ring: dict[float, torch.Tensor] = {}
         self._ring_ic = self._assemble([lambda c, b=b: b[c] for b in ic_boxes])
-        if driver0 is not None:
-            self._base = self._smooth_ring(driver0)
-        else:
-            self._base = self._ring_of_blocks(driver0_blocks)
+        self._base = self._smooth_ring(driver0)
         self._add_ring(0.0, self._base)
         self.time_h = 0.0
 
@@ -287,27 +276,9 @@ class AnchoredBoundary:
             )
         return self._assemble([lambda c, b=b: smooth(b[c], self.block) for b in boxes])
 
-    def _ring_of_blocks(self, coarse: list[torch.Tensor]) -> torch.Tensor:
-        """The ring tiles of ``smooth`` given each piece's block means ``(C, H/b,
-        W/b)``."""
-        want = [(c, h // self.block, w // self.block) for c, h, w in self.shapes]
-        got = [tuple(x.shape) for x in coarse]
-        if got != want:
-            raise ValueError(f"driver blocks {got}, expected {want}")
-        return self._assemble(
-            [
-                lambda c, x=x: upsample(x[c].double(), self.block, self.dtype)
-                for x in coarse
-            ]
-        )
-
     def add(self, h: float, boxes: list[torch.Tensor]) -> None:
         """Add the driver state ``h`` hours after the initial time."""
         self._add_ring(h, self._smooth_ring(boxes))
-
-    def add_blocks(self, h: float, coarse: list[torch.Tensor]) -> None:
-        """Add the driver ``h`` hours after the initial time, as its block means."""
-        self._add_ring(h, self._ring_of_blocks(coarse))
 
     def _add_ring(self, h: float, smoothed: torch.Tensor) -> None:
         h = float(h)

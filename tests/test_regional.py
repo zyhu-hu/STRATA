@@ -209,7 +209,7 @@ def test_region_topology_and_ring():
     assert topo.region_box == (3, 1, 5, 1, 5)
     assert len(topo.ring_tiles) == 6 * 6 - 16
     assert not set(topo.ring_tiles) & set(topo.global_tiles)
-    assert topo.ring_on_plane and topo.boundary_tiles == topo.ring_tiles
+    assert topo.ring_on_plane
     with pytest.raises(ValueError, match="rectangle"):
         RegionalTileTopology(
             world_size=1,
@@ -311,8 +311,6 @@ def test_ring_pieces_cover_the_ring_once_on_its_faces(name):
         cols = range(piece.origin[1] // ts, (piece.origin[1] + piece.size[1]) // ts)
         inside = {(face, i, j) for i in rows for j in cols}
         assert set(piece.tiles) <= inside
-        # what else the piece holds is the window or the extra boundary tiles
-        assert inside <= {*topo.global_tiles, *topo.boundary_tiles}
 
 
 def test_parse_region_writes_each_plane():

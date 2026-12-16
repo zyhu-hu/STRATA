@@ -54,12 +54,10 @@ occasionally drops to 80%, probably related to I/O events
 from __future__ import annotations
 
 import argparse
-import functools
 import logging
 import os
 import sys
 import time
-import traceback
 from collections import OrderedDict
 
 import dotenv
@@ -104,43 +102,14 @@ from screamcast.regional_averages import (
 )
 from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import (
-    BLOCK as REPLAY_BLOCK,
-)
-from screamcast.replay import (
     DEFAULT_VARS as REPLAY_DEFAULT_VARS,
 )
 from screamcast.replay import (
     Replay,
-    ReplayStep,
-    StepKind,
     analysis_hours,
     level_ramp_weights,
     replay_plan,
     run_with_replay,
-)
-from screamcast.replay_targets import (
-    FAILED,
-    IC_READY,
-    ProducerProcess,
-    TargetReader,
-    build_ic_store,
-    check_target,
-    load_spec,
-    make_source,
-    mark,
-    producer_stems,
-    producer_tiles,
-    read_blocks,
-    read_box_blocks,
-    ring_hours,
-    source_hours,
-    target_channels,
-    target_origin,
-    target_schedule,
-    wait_for_ic,
-)
-from screamcast.replay_targets import (
-    MODES as PRODUCER_MODES,
 )
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
@@ -312,19 +281,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "instead of SCREAM_MAIN_ZARR_PATH. Needs --correction none."
         ),
     )
-    parser.add_argument(
-        "--ic-onthefly",
-        default=None,
-        metavar="SPEC.json",
-        help=(
-            "Build the IC store at start-up instead of giving --ic-store: rank 0 "
-            "builds it from SPEC's source (as --driver-onthefly, plus the statics "
-            "'latlon' and 'scream_ref') into --driver-target-dir, or keeps one "
-            "built there earlier from the same origin. The initial time is "
-            "--initial-time, by default the init of an HRES source. Needs "
-            "--correction none."
-        ),
-    )
     region = parser.add_mutually_exclusive_group()
     region.add_argument(
         "--region",
@@ -392,58 +348,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--driver-onthefly",
-        default=None,
-        metavar="SPEC.json",
-        help=(
-            "Build the driver while the run goes instead of reading --driver-stores: "
-            "a producer process on rank 0's GPU builds the 8 x 8 block means of the "
-            "driver (ERA5 from ARCO, or an ECMWF HRES forecast from open data or "
-            "WeatherBench2) that --replay and an anchored --region ring use, into "
-            "--driver-target-dir. SPEC names the source and the fast_ic inputs; see "
-            "screamcast/replay_targets.py and docs/replay.md. The initial condition "
-            "comes from --ic-store or --ic-onthefly."
-        ),
-    )
-    parser.add_argument(
-        "--driver-target-dir",
-        default=None,
-        help=(
-            "--driver-onthefly, --ic-onthefly: directory of the targets and the IC, "
-            "on a file system every rank sees. Targets and ICs already there (an "
-            "earlier run) are used if they were built from the same source and "
-            "fast_ic inputs and cover this run; any other one there stops the run. "
-            "The producer's log, FAILED/DONE and the run's markers go to "
-            "DIR/runs/<run-name>-<time>-<pid>."
-        ),
-    )
-    parser.add_argument(
-        "--driver-producer",
-        choices=PRODUCER_MODES,
-        default="gated",
-        help=(
-            "--driver-onthefly: 'gated' builds what the run needs before its first "
-            "analysis at once and each later target once the run begins the analysis "
-            "before it; 'ahead' builds every target as early as it can."
-        ),
-    )
-    parser.add_argument(
-        "--driver-target-timeout",
-        type=float,
-        default=3600.0,
-        help=(
-            "--driver-onthefly: seconds a rank waits for a target before it fails "
-            "(--ic-onthefly: for the IC)."
-        ),
-    )
-    parser.add_argument(
         "--driver-every-hours",
         dest="driver_every_hours",
         type=int,
         default=6,
         help=(
             "Driver interval of the anchored ring when the driver is read from "
-            "SCREAM_MAIN_ZARR_PATH or built --driver-onthefly."
+            "SCREAM_MAIN_ZARR_PATH."
         ),
     )
     parser.add_argument(
@@ -1036,60 +947,6 @@ def build_anchored_boundary(
     return boundary
 
 
-def onthefly_ic_start(args: argparse.Namespace) -> tuple[dict, np.datetime64]:
-    """``--ic-onthefly``'s spec and initial time (``--initial-time``, by default the
-    init of a forecast source); raises before start-up on what the run cannot do."""
-    if args.ic_store is not None:
-        raise ValueError("give --ic-store or --ic-onthefly, not both")
-    if args.correction != "none":
-        raise ValueError("--ic-onthefly needs --correction none")
-    if args.driver_target_dir is None:
-        raise ValueError("--ic-onthefly needs --driver-target-dir")
-    spec = load_spec(args.ic_onthefly, ic=True)
-    if args.initial_time is None and spec["source"] == "era5":
-        raise ValueError("--ic-onthefly from ERA5 needs --initial-time")
-    t0 = np.datetime64(args.initial_time or spec["init"], "s")
-    if not make_source(spec).has(t0):
-        raise ValueError(f"--ic-onthefly: {spec['source']} has no state at {t0}")
-    return spec, t0
-
-
-def onthefly_ic(
-    args: argparse.Namespace,
-    spec: dict,
-    t0: np.datetime64,
-    run_dir: str,
-    rank: int,
-    device: torch.device,
-) -> str:
-    """The path of the initial condition ``--ic-onthefly`` builds: rank 0 builds it (or
-    keeps a matching one) in ``--driver-target-dir`` and writes ``IC_READY`` (its path)
-    or ``FAILED`` (the traceback) in ``run_dir``; the other ranks wait for either. A
-    file, not a collective, so the build may outlast the NCCL timeout."""
-    if rank != 0:
-        return wait_for_ic(run_dir, args.driver_target_timeout)
-    os.makedirs(run_dir, exist_ok=True)
-    try:
-        path = build_ic_store(
-            spec,
-            t0,
-            args.driver_target_dir,
-            device=device,
-            history=history_entry([sys.executable, *sys.argv]),
-        )
-    except BaseException:
-        with open(os.path.join(run_dir, FAILED), "w") as f:
-            f.write(traceback.format_exc())
-        raise
-    tmp = os.path.join(run_dir, f"{IC_READY}.partial")
-    with open(tmp, "w") as f:
-        f.write(path)
-    os.rename(tmp, os.path.join(run_dir, IC_READY))
-    if device.type == "cuda":
-        torch.cuda.empty_cache()  # before the model loads
-    return path
-
-
 def main() -> None:
     args = parse_args()
     logging.getLogger().setLevel(getattr(logging, args.log_level))
@@ -1115,11 +972,7 @@ def main() -> None:
     n_steps_outer = args.n_steps_outer
     coarsen = args.coarsen
     correction = args.correction
-    ic_spec = None
-    if args.ic_onthefly is not None:
-        ic_spec, t0 = onthefly_ic_start(args)
-        scream_data = None  # opened once rank 0 has built it
-    elif args.ic_store is None:
+    if args.ic_store is None:
         scream_data = data_catalog.scream_sdecadal
         t0 = np.datetime64(args.initial_time or "2020-10-13T00:00:00")
     else:
@@ -1138,7 +991,6 @@ def main() -> None:
                 f"initial_time {t0}."
             )
 
-    one_frame_ic = args.ic_store is not None or args.ic_onthefly is not None
     # --region-latlon becomes a --region once the world size is known
     regional = args.region is not None or args.region_latlon is not None
     if regional:
@@ -1159,21 +1011,11 @@ def main() -> None:
         if (
             args.region_boundary == "anchored"
             and not args.driver_stores
-            and args.driver_onthefly is None
-            and one_frame_ic
+            and args.ic_store is not None
         ):
             raise ValueError(
-                "--region-boundary anchored with --ic-store needs --driver-stores or "
-                "--driver-onthefly (the IC store holds one frame)"
-            )
-        if (
-            args.region_boundary == "anchored"
-            and args.driver_onthefly is not None
-            and args.boundary_block != REPLAY_BLOCK
-        ):
-            raise ValueError(
-                f"an anchored ring built --driver-onthefly needs --boundary-block "
-                f"{REPLAY_BLOCK} (the targets are {REPLAY_BLOCK} x {REPLAY_BLOCK} means)"
+                "--region-boundary anchored with --ic-store needs --driver-stores "
+                "(the IC store holds one frame)"
             )
         if args.halo_channel_chunk != 0:
             logger.info("--region: halo exchange with every channel at once")
@@ -1194,23 +1036,12 @@ def main() -> None:
                 f"--replay-level-ramp PFULL,PZERO needs PZERO > PFULL (hPa), got "
                 f"{args.replay_level_ramp!r}"
             )
-    if args.driver_onthefly is not None:
-        anchored_ring = regional and args.region_boundary == "anchored"
-        if not (args.replay or anchored_ring):
-            raise ValueError(
-                "--driver-onthefly drives --replay or an anchored --region ring"
-            )
-        if args.driver_stores:
-            raise ValueError("give --driver-stores or --driver-onthefly, not both")
-        if args.driver_target_dir is None:
-            raise ValueError("--driver-onthefly needs --driver-target-dir")
-        load_spec(args.driver_onthefly)  # fail before start-up on a bad spec
     if args.replay:
         if correction != "none":
             raise ValueError("--replay needs --correction none")
-        if not args.driver_stores and args.driver_onthefly is None and one_frame_ic:
+        if not args.driver_stores and args.ic_store is not None:
             raise ValueError(
-                "--replay with --ic-store needs --driver-stores or --driver-onthefly "
+                "--replay with --ic-store needs --driver-stores "
                 "(the IC store holds one frame)"
             )
 
@@ -1223,19 +1054,6 @@ def main() -> None:
 
     if rank != 0:
         logger.setLevel(logging.CRITICAL + 1)
-
-    run_dir = None
-    if args.driver_onthefly is not None or ic_spec is not None:
-        # this run's FAILED, DONE, markers and log; targets and ICs are shared
-        name = [f"{args.run_name}-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"]
-        torch.distributed.broadcast_object_list(name, src=0, device=device)
-        run_dir = os.path.join(args.driver_target_dir, "runs", name[0])
-    if ic_spec is not None:
-        ic_path = onthefly_ic(args, ic_spec, t0, run_dir, rank, device)
-        scream_data = data_catalog.ic_store(
-            ic_path, os.getenv("SCREAM_ZARR_PROFILE", "")
-        )
-        logger.info("initial condition on the fly: %s", ic_path)
 
     npg = 2
     grid_tgt = load_scrip_lonlat(args.grid_tgt)
@@ -1473,12 +1291,6 @@ def main() -> None:
         "replay_ell_half": args.replay_ell_half if args.replay else None,
         "replay_vars": args.replay_vars if args.replay else None,
         "replay_level_ramp": args.replay_level_ramp,
-        "driver_onthefly": (
-            load_spec(args.driver_onthefly) if args.driver_onthefly else None
-        ),
-        "driver_target_dir": args.driver_target_dir,
-        "ic_onthefly": ic_spec,
-        "driver_producer": args.driver_producer if args.driver_onthefly else None,
         "replay_region_edge": (
             args.replay_region_edge if args.replay and args.region else None
         ),
@@ -1677,14 +1489,11 @@ def main() -> None:
             plev_store = zarr.open_group(plev_output_path, mode="a")
 
     dt_hours = float(model.dt / np.timedelta64(1, "h"))
-    onthefly = args.driver_onthefly is not None
     anchored = (
         isinstance(topology, RegionalTileTopology)
         and args.region_boundary == "anchored"
     )
-    needs_drivers = not onthefly and (args.replay or anchored)
-    driver_spec = load_spec(args.driver_onthefly) if onthefly else None
-    driver_source = make_source(driver_spec) if onthefly else None
+    needs_drivers = args.replay or anchored
     drivers = (
         resolve_drivers(args=args, t0=t0, ds=ds, n_steps=n_steps, dt_hours=dt_hours)
         if needs_drivers
@@ -1692,9 +1501,6 @@ def main() -> None:
     )
     replay = None
     replay_target = None
-    target_reader = None
-    ring_reader = None
-    producer = None
     plan = []
     analyses: set[int] = set()
     if args.replay:
@@ -1703,12 +1509,7 @@ def main() -> None:
             raise ValueError(
                 f"--replay needs whole hours: {n_steps} steps of {dt_hours * 60:g} min"
             )
-        if onthefly:
-            driver_hours = source_hours(
-                driver_source, t0, range(n_steps // steps_per_hour + 1)
-            )
-        else:
-            driver_hours = {int(h) for h, *_ in drivers if float(h).is_integer()}
+        driver_hours = {int(h) for h, *_ in drivers if float(h).is_integer()}
         plan = replay_plan(
             n_steps // steps_per_hour, args.replay_every_hours, driver_hours
         )
@@ -1758,88 +1559,9 @@ def main() -> None:
         )
 
         def replay_target(hours: float, full: torch.Tensor) -> None:
-            if hours in analyses and not onthefly:
+            if hours in analyses:
                 replay.add_target(int(hours), topology.faces_to_local_tiles(full))
                 logger.info("replay target +%g h loaded", hours)
-
-    if onthefly:
-        ring = []
-        if anchored:
-            ring = ring_hours(
-                driver_source, t0, args.driver_every_hours, (n_steps - 1) * dt_hours
-            )
-        n_hours = int(np.ceil(n_steps * dt_hours))
-        steps = plan or [ReplayStep(StepKind.WINDOW, h) for h in range(1, n_hours + 1)]
-        schedule = target_schedule(steps, ring)
-        stems = producer_stems(
-            args.replay_vars.split(",") if args.replay else [],
-            # the ring drives every input channel
-            list(in_coords["variable"]) if anchored else [],
-        )
-        check = functools.partial(
-            check_target,
-            channels=target_channels(stems),
-            tiles=producer_tiles(
-                args.region, topology.tile_size, topology.face_size, anchored
-            ),
-            tile_size=topology.tile_size,
-            origin=target_origin(driver_spec),
-        )
-        if rank == 0:
-            visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-            gpu = str(device.index)
-            if visible:
-                gpu = visible.split(",")[device.index]
-            producer = ProducerProcess(
-                script=os.path.join(
-                    os.path.dirname(os.path.abspath(__file__)), "replay_producer.py"
-                ),
-                spec=args.driver_onthefly,
-                out_dir=args.driver_target_dir,
-                run_dir=run_dir,
-                run_init=t0,
-                hours=[h for h, _ in schedule],
-                gates=[g for _, g in schedule],
-                mode=args.driver_producer,
-                stems=stems,
-                tile_size=topology.tile_size,
-                face_size=topology.face_size,
-                region=args.region,
-                ring=anchored,
-                gpu=gpu,
-            )
-            logger.info(
-                "driver on the fly (%s, %s) on GPU %s -> %s: targets at +%s h",
-                driver_source.describe(t0),
-                args.driver_producer,
-                gpu,
-                args.driver_target_dir,
-                [h for h, _ in schedule],
-            )
-        torch.distributed.barrier()  # the producer has made the run directory
-        if replay is not None:
-            target_reader = TargetReader(
-                args.driver_target_dir,
-                run_dir,
-                t0,
-                lambda path: read_blocks(
-                    path, replay.names, topology.local_tiles, topology.tile_size
-                ),
-                check=check,
-                timeout=args.driver_target_timeout,
-            )
-            target_reader.prefetch(sorted(analyses))
-        if anchored:
-            ring_names = list(in_coords["variable"])
-            ring_reader = TargetReader(
-                args.driver_target_dir,
-                run_dir,
-                t0,
-                lambda path: read_box_blocks(path, ring_names, topology),
-                check=check,
-                timeout=args.driver_target_timeout,
-            )
-            ring_reader.prefetch(ring)
 
     logger.info("opening initial condition")
     before_step = None
@@ -1859,49 +1581,22 @@ def main() -> None:
         if args.region_boundary == "anchored":
             ic_boxes = faces_to_pieces(full_faces[0], topology)
             del full_faces
-            if ring_reader is None:
-                boundary = build_anchored_boundary(
-                    args=args,
-                    topology=topology,
-                    ic_boxes=ic_boxes,
-                    drivers=drivers,
-                    in_vars=list(in_coords["variable"]),
-                    dt_hours=dt_hours,
-                    n_steps=n_steps,
-                    device=device,
-                    on_driver=replay_target,
-                )
-                ring_pending: list[int] = []
-            else:
-                blocks0, _ = ring_reader.get(0)
-                boundary = AnchoredBoundary(
-                    topology=topology,
-                    ic_boxes=ic_boxes,
-                    driver0_blocks=[torch.from_numpy(b).to(device) for b in blocks0],
-                    block=args.boundary_block,
-                    device=device,
-                )
-                del blocks0
-                logger.info("boundary driver +0 h: on the fly")
-                ring_pending = ring[1:]
+            boundary = build_anchored_boundary(
+                args=args,
+                topology=topology,
+                ic_boxes=ic_boxes,
+                drivers=drivers,
+                in_vars=list(in_coords["variable"]),
+                dt_hours=dt_hours,
+                n_steps=n_steps,
+                device=device,
+                on_driver=replay_target,
+            )
             del ic_boxes
             halo_exchange.ring_source = boundary
 
             def before_step(step_index: int) -> None:
-                t = step_index * dt_hours
-                # on the fly: add each driver state when the steps first reach it
-                while ring_pending and boundary.hours[-1] < t:
-                    h = ring_pending.pop(0)
-                    blocks, info = ring_reader.get(h)
-                    boundary.add_blocks(
-                        h, [torch.from_numpy(b).to(device) for b in blocks]
-                    )
-                    logger.info(
-                        "boundary driver +%d h: on the fly (waited %.1f s here)",
-                        h,
-                        info["blocked_s"],
-                    )
-                boundary.time_h = t
+                boundary.time_h = step_index * dt_hours
 
         else:
             del full_faces
@@ -1917,7 +1612,7 @@ def main() -> None:
         )
     logger.info("initial condition loaded")
     in_vars = list(in_coords["variable"])
-    if replay is not None and not onthefly:
+    if replay is not None:
         for driver in drivers:
             if driver[0] in analyses and int(driver[0]) not in replay.targets:
                 replay_target(
@@ -2159,21 +1854,6 @@ def main() -> None:
         )
 
         def increment(state, hour):
-            if target_reader is not None:
-                if producer is not None and args.driver_producer == "gated":
-                    # the producer builds the next target from here on, on this GPU
-                    torch.cuda.empty_cache()
-                    mark(run_dir, "analysis", target_reader.valid(hour))
-                blocks, info = target_reader.get(hour)
-                replay.add_block_target(hour, torch.from_numpy(blocks))
-                logger.info(
-                    "replay target +%d h: waited %.1f s here (producer %.1f s, read "
-                    "%.1f s)",
-                    hour,
-                    info["blocked_s"],
-                    info["waited_s"],
-                    info["read_s"],
-                )
             forcing, stats = replay.increment(state[0], hour)
             for name in (
                 n
@@ -2197,13 +1877,6 @@ def main() -> None:
             increment,
             copy=lambda state: (state[0].clone(), dict(state[1])),
         )
-    for reader in (target_reader, ring_reader):
-        if reader is not None:
-            reader.close()
-    if producer is not None:
-        code = producer.close()
-        logger.info("driver target producer exited with code %s", code)
-
     if writer is not None:
         writer.close()
     if regional_averager is not None:

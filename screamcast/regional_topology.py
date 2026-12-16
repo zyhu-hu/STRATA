@@ -346,7 +346,7 @@ class RegionalTileTopology(TileTopology):
         """The rectangles the anchored ring is smoothed on: the region and its ring on
         the plane, or, for a ring off the plane, on each face it reaches the smallest
         rectangle of tiles holding the region's and the ring's tiles there (it may hold
-        other tiles too, ``boundary_tiles``)."""
+        other tiles too)."""
         ts = self.tile_size
         if self.ring_on_plane:
             _, i0, i1, j0, j1 = self.region_box
@@ -375,27 +375,6 @@ class RegionalTileTopology(TileTopology):
                 )
             )
         return pieces
-
-    @cached_property
-    def boundary_tiles(self) -> list[Tile]:
-        """``ring_tiles``, then the other tiles outside the region that a ring piece
-        holds: the tiles an anchored ring needs the driver on."""
-        if self.ring_on_plane:
-            return list(self.ring_tiles)
-        ts = self.tile_size
-        known = {*self.active_tiles, *self.ring_tiles}
-        extra = [
-            (piece.blocks[0][0], i, j)
-            for piece in self.ring_pieces
-            for i in range(
-                piece.origin[0] // ts, (piece.origin[0] + piece.size[0]) // ts
-            )
-            for j in range(
-                piece.origin[1] // ts, (piece.origin[1] + piece.size[1]) // ts
-            )
-            if (piece.blocks[0][0], i, j) not in known
-        ]
-        return [*self.ring_tiles, *extra]
 
     def region_pixel_box(self) -> tuple[int, int, int, int, int]:
         """``(face, r0, r1, c0, c1)``: the region in plane pixels (half-open)."""
