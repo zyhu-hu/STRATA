@@ -70,7 +70,10 @@ from scipy.signal.windows import kaiser_bessel_derived
 
 import data_catalog
 from screamcast.cubesphere_transforms import faces_to_unstructured
-from screamcast.dali_ext_src import unstructured_to_6faces
+from screamcast.dali_ext_src import (
+    open_consolidated_zarr_group,
+    unstructured_to_6faces,
+)
 from screamcast.distributed_halo import (
     DistributedTileKNNHaloPadding_AllGather,
     NormalizedHaloAdjoint,
@@ -87,20 +90,17 @@ from screamcast.horizontal_regridding import (
     UnstructuredToLatLonRegridder,
 )
 from screamcast.omega_filter import low_pass
-from screamcast.regional import (
-    AnchoredBoundary,
-    ReplicateRing,
-    faces_to_pieces,
-    find_box_region,
-    parse_latlon_box,
-    parse_region,
-)
+from screamcast.regional import AnchoredBoundary, ReplicateRing
 from screamcast.regional_averages import (
     RegionalAverager,
     load_grid_area_face,
     load_landfrac_face,
 )
-from screamcast.regional_topology import RegionalTileTopology
+from screamcast.regional_topology import (
+    RegionalTileTopology,
+    centred_region,
+    parse_region_tiles,
+)
 from screamcast.replay import (
     DEFAULT_VARS as REPLAY_DEFAULT_VARS,
 )
@@ -111,6 +111,7 @@ from screamcast.replay import (
     replay_plan,
     run_with_replay,
 )
+from screamcast.rotation import rotate_stored, rotation_matrix, rotation_of
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
@@ -281,43 +282,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "instead of SCREAM_MAIN_ZARR_PATH. Needs --correction none."
         ),
     )
-    region = parser.add_mutually_exclusive_group()
-    region.add_argument(
-        "--region",
-        default=None,
-        help=(
-            "Regional window: predict only this rectangle of tiles, "
-            "'face,i0,i1,j0,j1' in tile units (half-open) on the plane of `face`; "
-            "i1 or j1 beyond the face's tiles joins the north polar face or the "
-            "next equatorial face to the east, a negative i0 the south polar face "
-            "(the '=' form: --region=3,-4,4,5,13). The ring is the tiles that touch "
-            "the window, on any face. "
-            "`python scripts/ace/find_region.py "
-            "--lat .. --lon .. --tiles N --latlon latlon_ne1024pg2.nc` prints one "
-            "for a point. Needs "
-            "--correction none (see docs/regional_window.md)."
-        ),
-    )
-    region.add_argument(
-        "--region-latlon",
-        default=None,
-        help=(
-            "Regional window from a lat/lon box 'LAT0,LAT1,LON0,LON1' (degrees; the "
-            "box runs east from LON0 to LON1, so LON0 > LON1 crosses the dateline): "
-            "the smallest --region that holds every grid cell of the box with "
-            "--region-margin-tiles tiles to spare, lies on one plane and has a "
-            "multiple of the world size of tiles. `python "
-            "scripts/ace/find_region.py --latlon-box ..` prints the same window. A box "
-            "south of the equator needs the '=' form: --region-latlon=-40,-20,140,160."
-        ),
-    )
     parser.add_argument(
-        "--region-margin-tiles",
-        type=int,
-        default=1,
+        "--region-tiles",
+        default=None,
+        metavar="N,M",
         help=(
-            "With --region-latlon: whole tiles of window kept between the box and "
-            "the window edge (the driven ring). Default 1."
+            "Regional window: predict only N rows (south to north) by M columns (west "
+            "to east) of tiles around the centre of cube face 3, the window's centre "
+            "on the grid of the stores (build_hres_forecast_stores.py --center=LAT,LON "
+            "puts it on LAT,LON; native stores leave it at 0 N 90 W). The one-tile "
+            "ring around the window must fit in the face: 1 <= N, M <= tiles per "
+            "face side - 2 (14 at --tile-size 128). With an odd count the window sits "
+            "half a tile south (rows) or west (columns) of the centre. Needs "
+            "--correction none (see docs/regional_window.md)."
         ),
     )
     parser.add_argument(
@@ -325,7 +302,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["anchored", "replicate"],
         default="anchored",
         help=(
-            "Lateral boundary of --region. 'anchored': the initial state plus the "
+            "Lateral boundary of --region-tiles. 'anchored': the initial state plus the "
             "large-scale change of a driver since the start, "
             "IC + (smooth(D(t)) - smooth(D(t0))), with D from --driver-stores. "
             "'replicate': the window's own edge pixels extended outward (no "
@@ -375,7 +352,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "--replay-every-hours, the large-scale difference between the driver and "
             "the run is added over the window centred on that time (incremental "
             "analysis update; the run is rewound and re-run over each window). Works "
-            "for global runs and --region windows. See docs/replay.md."
+            "for global runs and --region-tiles windows. See docs/replay.md."
         ),
     )
     parser.add_argument(
@@ -422,7 +399,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=("normalized", "zero"),
         default="normalized",
         help=(
-            "--region windows: the increment exists on the window's blocks only, so "
+            "--region-tiles windows: the increment exists on the window's blocks only, so "
             "the low-pass gives cells near the window edge only part of it (half on "
             "the edge). 'normalized' divides by the low-passed window indicator, so "
             "the whole increment reaches the edge; 'zero' keeps the share."
@@ -577,7 +554,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Compute area-weighted regional averages (global, land, ocean, "
             "tropics, extratropics) every step and write them to a netCDF "
             "file alongside the zarr output. Default: on for global runs, off "
-            "with --region (a window can miss a whole region, e.g. the "
+            "with --region-tiles (a window can miss a whole region, e.g. the "
             "extratropics, and then the averages fail at start-up)."
         ),
     )
@@ -608,7 +585,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     if args.regional_averages is None:
-        args.regional_averages = args.region is None and args.region_latlon is None
+        args.regional_averages = args.region_tiles is None
     return args
 
 
@@ -842,6 +819,46 @@ def load_scrip_lonlat(path: str) -> dict:
         }
 
 
+def load_rotated_scrip_lonlat(path: str, matrix: np.ndarray) -> dict:
+    """``load_scrip_lonlat`` of the grid rotated by ``matrix``: the true positions of the
+    rotated points (degrees, rotated in float64, then float32)."""
+    with xr.open_dataset(path) as ds:
+        lat, lon = rotate_stored(
+            np.asarray(ds["grid_center_lat"].values, dtype=np.float64),
+            np.asarray(ds["grid_center_lon"].values, dtype=np.float64),
+            False,
+            matrix,
+        )
+    return {"lon": lon.astype(np.float32), "lat": lat.astype(np.float32)}
+
+
+def grid_rotation(args: argparse.Namespace) -> dict:
+    """The rotation of the run's grid (``rotation.rotation_of``, ``{}`` for the native
+    grid), read from ``--ic-store``. Every ``--driver-stores`` store must be on the same
+    grid, and a rotated grid needs ``--region-tiles``."""
+    profile = os.getenv("SCREAM_ZARR_PROFILE", "")
+
+    def of(path: str) -> dict:
+        return rotation_of(open_consolidated_zarr_group(path, profile).attrs)
+
+    rotation = of(args.ic_store) if args.ic_store is not None else {}
+    for path in args.driver_stores or []:
+        other = of(path)
+        if other != rotation:
+            raise ValueError(
+                f"--driver-stores {path} is on another grid than the initial condition "
+                f"(rotation {other or 'none'}, initial condition "
+                f"{rotation or 'none'}): build every store with the same --center"
+            )
+    if rotation and args.region_tiles is None:
+        raise ValueError(
+            f"--ic-store {args.ic_store} is on a grid rotated to "
+            f"{rotation['rotation_center']}: it needs --region-tiles (a global run "
+            "needs the native grid)"
+        )
+    return rotation
+
+
 Driver = tuple[float, object, np.datetime64, str]  # hours, data source, time, label
 
 
@@ -901,8 +918,8 @@ def load_driver(
 def build_anchored_boundary(
     *,
     args: argparse.Namespace,
-    topology: TileTopology,
-    ic_boxes: list[torch.Tensor],
+    topology: RegionalTileTopology,
+    ic_box: torch.Tensor,
     drivers: list[Driver],
     in_vars: list[str],
     dt_hours: float,
@@ -919,11 +936,11 @@ def build_anchored_boundary(
             f"boundary drivers end at +{hours[-1]} h; the run needs +{needed:.2f} h"
         )
 
-    def box_of(driver: Driver) -> list[torch.Tensor]:
+    def box_of(driver: Driver) -> torch.Tensor:
         full = load_driver(args, topology, driver, in_vars, device)
         if on_driver is not None:
             on_driver(driver[0], full)
-        return faces_to_pieces(full[0], topology)
+        return topology.outer_box(full[0])
 
     drivers = list(drivers)
     if drivers[0][0] == 0.0:
@@ -931,11 +948,11 @@ def build_anchored_boundary(
         driver0 = box_of(driver)
         logger.info("boundary driver +0 h: %s", driver[3])
     else:
-        driver0 = ic_boxes
+        driver0 = ic_box
         logger.info("boundary driver +0 h: the initial condition (no 0 h store)")
     boundary = AnchoredBoundary(
         topology=topology,
-        ic_boxes=ic_boxes,
+        ic_box=ic_box,
         driver0=driver0,
         block=args.boundary_block,
         device=device,
@@ -991,13 +1008,15 @@ def main() -> None:
                 f"initial_time {t0}."
             )
 
-    # --region-latlon becomes a --region once the world size is known
-    regional = args.region is not None or args.region_latlon is not None
+    regional = args.region_tiles is not None
     if regional:
+        region = centred_region(
+            *parse_region_tiles(args.region_tiles), 1024 * 2 // tile_size
+        )
         if correction != "none":
-            raise ValueError("--region needs --correction none")
+            raise ValueError("--region-tiles needs --correction none")
         if args.pressure_levels is not None:
-            raise ValueError("--pressure-levels does not support --region yet")
+            raise ValueError("--pressure-levels does not support --region-tiles yet")
         if args.boundary_block < 1:
             raise ValueError("--boundary-block must be >= 1")
         if (
@@ -1018,14 +1037,16 @@ def main() -> None:
                 "(the IC store holds one frame)"
             )
         if args.halo_channel_chunk != 0:
-            logger.info("--region: halo exchange with every channel at once")
+            logger.info("--region-tiles: halo exchange with every channel at once")
             args.halo_channel_chunk = 0
         if args.sht_omega_lmax > 0:
             # The l < lmax omega modes are global; a window cannot know them.
-            logger.warning("--region: omega SHT high-pass OFF (a global operator)")
+            logger.warning(
+                "--region-tiles: omega SHT high-pass OFF (a global operator)"
+            )
             args.sht_omega_lmax = 0
     elif args.driver_stores and not args.replay:
-        raise ValueError("--driver-stores needs --region or --replay")
+        raise ValueError("--driver-stores needs --region-tiles or --replay")
     level_ramp = None
     if args.replay_level_ramp is not None:
         if not args.replay:
@@ -1045,6 +1066,8 @@ def main() -> None:
                 "(the IC store holds one frame)"
             )
 
+    rotation = grid_rotation(args)
+
     DistributedManager.initialize()
     dist_mgr = DistributedManager()
 
@@ -1056,28 +1079,19 @@ def main() -> None:
         logger.setLevel(logging.CRITICAL + 1)
 
     npg = 2
-    grid_tgt = load_scrip_lonlat(args.grid_tgt)
+    if regional:
+        # the window's grid: the stores' rotation, the identity for native stores
+        grid_tgt = load_rotated_scrip_lonlat(args.grid_tgt, rotation_matrix(rotation))
+        logger.info(
+            "--region-tiles: grid rotated to put face 3's centre at %s",
+            rotation["rotation_center"] if rotation else "0 N 90 W (native)",
+        )
+    else:
+        grid_tgt = load_scrip_lonlat(args.grid_tgt)
     ne_padded = 1536
     pad_width_data = 512
     lon = unstructured_to_6faces(torch.from_numpy(grid_tgt["lon"]), ne_padded, npg)
     lat = unstructured_to_6faces(torch.from_numpy(grid_tgt["lat"]), ne_padded, npg)
-    if args.region_latlon is not None:
-        interior = slice(pad_width_data, pad_width_data + 1024 * npg)
-        args.region, margin = find_box_region(
-            lat[:, interior, interior].numpy(),
-            lon[:, interior, interior].numpy(),
-            parse_latlon_box(args.region_latlon),
-            tile_size,
-            world_size,
-            args.region_margin_tiles,
-        )
-        logger.info(
-            "--region-latlon %s: --region %s (margin %d tiles, %d ranks)",
-            args.region_latlon,
-            args.region,
-            margin,
-            world_size,
-        )
 
     model = load_forecast_model(
         checkpoint_path,
@@ -1096,21 +1110,19 @@ def main() -> None:
         tile_size=tile_size,
         halo_width=args.halo_width,
     )
-    if args.region is not None:
-        topology = RegionalTileTopology(
-            **topology_args,
-            active_tiles=parse_region(args.region, 1024 * npg // tile_size),
-        )
-    else:
-        topology = TileTopology(**topology_args)
-    if isinstance(topology, RegionalTileTopology):
+    if regional:
+        topology = RegionalTileTopology(**topology_args, region=region)
         logger.info(
-            "REGIONAL window %s: %d active tiles, %d ring tiles, boundary=%s",
-            args.region,
+            "REGIONAL window --region-tiles %s (face, rows, cols: %s): %d tiles, "
+            "%d ring tiles, boundary=%s",
+            args.region_tiles,
+            region,
             topology.total_tiles,
             len(topology.ring_tiles),
             args.region_boundary,
         )
+    else:
+        topology = TileTopology(**topology_args)
     my_tiles = topology.local_tiles
     tile_size = topology.tile_size
 
@@ -1279,12 +1291,10 @@ def main() -> None:
         ),
         "tile_jitter": args.tile_jitter,
         "tile_jitter_mode": args.tile_jitter_mode if args.tile_jitter > 0 else None,
-        "region": args.region,
-        "region_latlon": args.region_latlon,
-        "region_margin_tiles": (
-            args.region_margin_tiles if args.region_latlon is not None else None
-        ),
-        "region_boundary": args.region_boundary if args.region else None,
+        "region_tiles": args.region_tiles,
+        "region": ",".join(str(v) for v in region) if regional else None,
+        **rotation,
+        "region_boundary": args.region_boundary if regional else None,
         "driver_stores": list(args.driver_stores or []),
         "replay": args.replay,
         "replay_every_hours": args.replay_every_hours if args.replay else None,
@@ -1292,9 +1302,9 @@ def main() -> None:
         "replay_vars": args.replay_vars if args.replay else None,
         "replay_level_ramp": args.replay_level_ramp,
         "replay_region_edge": (
-            args.replay_region_edge if args.replay and args.region else None
+            args.replay_region_edge if args.replay and regional else None
         ),
-        "boundary_block": args.boundary_block if args.region else None,
+        "boundary_block": args.boundary_block if regional else None,
     }
     # Build output variable grouping and output store before rollout so we can
     # write each step as it is produced.
@@ -1579,12 +1589,12 @@ def main() -> None:
         x0 = topology.faces_to_local_tiles(full_faces)
         coords = topology.interior_coords(in_coords, time=np.array([t0]))
         if args.region_boundary == "anchored":
-            ic_boxes = faces_to_pieces(full_faces[0], topology)
+            ic_box = topology.outer_box(full_faces[0])
             del full_faces
             boundary = build_anchored_boundary(
                 args=args,
                 topology=topology,
-                ic_boxes=ic_boxes,
+                ic_box=ic_box,
                 drivers=drivers,
                 in_vars=list(in_coords["variable"]),
                 dt_hours=dt_hours,
@@ -1592,7 +1602,7 @@ def main() -> None:
                 device=device,
                 on_driver=replay_target,
             )
-            del ic_boxes
+            del ic_box
             halo_exchange.ring_source = boundary
 
             def before_step(step_index: int) -> None:
@@ -1759,9 +1769,9 @@ def main() -> None:
 
     regional_averager: RegionalAverager | None = None
     regional_output_path = ""
-    if args.region is not None and not args.regional_averages:
+    if regional and not args.regional_averages:
         logger.info(
-            "regional averages off for the --region window "
+            "regional averages off for the --region-tiles window "
             "(pass --regional-averages to compute them)"
         )
     if args.regional_averages:

@@ -33,8 +33,7 @@ import scipy.special
 import torch
 
 from screamcast.distributed_halo import TileTopology
-from screamcast.regional import parse_region
-from screamcast.regional_topology import RegionalTileTopology
+from screamcast.regional_topology import RegionalTileTopology, centred_region
 from screamcast.replay import (
     Replay,
     ReplayStep,
@@ -48,7 +47,7 @@ from screamcast.replay import (
 from screamcast.sht_chunked import gaussian_gain, gaussian_lmax
 from tests.test_regional import _cube_area, _cube_latlon
 
-FACE, TILE = 96, 32
+FACE, TILE = 96, 24  # 4 x 4 tiles per face: windows of up to 2 x 2 tiles
 IN_VARS = ["U_8", "U_9", "omega_8", "T_2m", "coszr"]
 ELL_HALF = 3.0
 
@@ -113,9 +112,7 @@ def _topology(world_size=1, rank=0, region=None) -> TileTopology:
         world_size=world_size, rank=rank, face_size=FACE, tile_size=TILE, halo_width=4
     )
     if region:
-        return RegionalTileTopology(
-            **kw, active_tiles=parse_region(region, FACE // TILE)
-        )
+        return RegionalTileTopology(**kw, region=centred_region(*region, FACE // TILE))
     return TileTopology(**kw)
 
 
@@ -205,7 +202,7 @@ def test_omega_increment_drops_the_degrees_the_high_pass_removes():
     assert np.abs(forcing[0, 2].numpy() - expect).max() < 0.03 * np.abs(y).max()
 
 
-@pytest.mark.parametrize("region,normalize_edge", [(None, False), ("3,2,4,1,2", True)])
+@pytest.mark.parametrize("region,normalize_edge", [(None, False), ((2, 1), True)])
 def test_two_ranks_get_the_single_rank_forcing(monkeypatch, region, normalize_edge):
     """The analysis is a sum over blocks: each rank adds its own and the all-reduce
     completes it (also for the window indicator of a normalized edge). The two ranks run
@@ -256,7 +253,7 @@ def test_window_increment_with_zero_edge_is_a_share_of_the_offset():
     """A regional run analyses its window's blocks only: without the edge normalization
     a uniform offset becomes the low-passed window indicator times the offset, between
     0 and the offset."""
-    topo = _topology(region="3,1,2,1,2")
+    topo = _topology(region=(1, 1))
     rep = _replay(topo, window_steps=1, normalize_edge=False)
     state = _state()
     target = state.copy()
@@ -273,7 +270,7 @@ def test_window_increment_with_zero_edge_is_a_share_of_the_offset():
 def test_normalized_window_edge_brings_a_uniform_offset_back_whole():
     """K*(m c) / K*(m) = c for a constant c: the whole offset everywhere in the window,
     edge included, and the logged low-passed rms is the offset too."""
-    topo = _topology(region="3,2,4,1,2")  # across a face edge
+    topo = _topology(region=(2, 1))
     rep = _replay(topo, window_steps=1, normalize_edge=True)
     state = _state()
     target = state.copy()

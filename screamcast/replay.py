@@ -304,10 +304,7 @@ class Replay(torch.nn.Module):
     def add_target(self, hour: int, local_tiles: torch.Tensor) -> None:
         """Driver state at ``+hour`` as this rank's ``(1, C_in, tiles, ts, ts)`` tiles."""
         sel = local_tiles[0, self.channel_index.to(local_tiles.device)]
-        self._set_target(hour, self._blocks(sel))
-
-    def _set_target(self, hour: int, blocks: torch.Tensor) -> None:
-        blocks = blocks.to(self.gain.device)
+        blocks = self._blocks(sel).to(self.gain.device)
         if not torch.isfinite(blocks).all():
             raise ValueError(f"replay driver at +{hour} h has non-finite values")
         self.targets[hour] = blocks
