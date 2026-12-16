@@ -39,6 +39,9 @@ from screamcast.distributed_halo import Tile, TileTopology
 # block is the plane's base face; below a south join it sits at block row 1.
 # tests/test_regional.py checks the joins on the grid.
 PlaneBlock: TypeAlias = tuple[int, int, int, int]
+# The face a --region-tiles window is centred on (an equatorial face; the rotated grid
+# of screamcast.rotation puts its centre on the window's centre).
+WINDOW_FACE = 3
 NORTH_POLAR_FACE = 5
 SOUTH_POLAR_FACE = 4
 # (normal, row direction, column direction) of each face of ne1024pg2: pixel (p, q) of

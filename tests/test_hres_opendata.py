@@ -162,10 +162,10 @@ def builder():
     return module
 
 
-def _builder_argv(tmp_path, *extra):
+def _builder_argv(tmp_path, *extra, grid=("--map", "missing")):
     argv = ["build_hres_forecast_stores.py", "--tag-prefix", "x"]
-    argv += ["--out-dir", str(tmp_path)]
-    for flag in ("--map", "--phis", "--latlon", "--scream-ref", "--vert"):
+    argv += ["--out-dir", str(tmp_path), *grid]
+    for flag in ("--phis", "--latlon", "--scream-ref", "--vert"):
         argv += [flag, str(tmp_path / "missing")]
     return [*argv, *extra]
 
@@ -200,3 +200,31 @@ def test_forecast_stores_check_their_arguments(
     with pytest.raises(SystemExit):
         builder.parse_args()
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "grid, message",
+    [
+        ((), "one of the arguments --map --center is required"),
+        (("--map", "m", "--center=10,20"), "not allowed with argument"),
+        (("--center=95,20",), "outside [-90, 90]"),
+        (("--center=10",), "need LAT,LON"),
+    ],
+)
+def test_forecast_stores_take_one_grid(
+    builder, monkeypatch, tmp_path, capsys, grid, message
+):
+    argv = _builder_argv(tmp_path, "--init", "2022-09-26T12", "--leads", "0", grid=grid)
+    monkeypatch.setattr("sys.argv", [*argv, "--cache", "c"])
+    with pytest.raises(SystemExit):
+        builder.parse_args()
+    assert message in capsys.readouterr().err
+
+
+def test_forecast_stores_accept_a_centre(builder, monkeypatch, tmp_path):
+    argv = _builder_argv(
+        tmp_path, "--init", "2022-09-26T12", "--leads", "0", grid=("--center=-20,150",)
+    )
+    monkeypatch.setattr("sys.argv", [*argv, "--cache", "c"])
+    args = builder.parse_args()
+    assert args.center == "-20,150" and args.map is None

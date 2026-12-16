@@ -28,6 +28,20 @@ anchored regional window or of a replay (``--driver-stores``, see
         --out-dir DIR --cache GRIB_CACHE --map MAP --phis PHIS --latlon LATLON \\
         --scream-ref DIR --vert L128
 
+With ``--center=LAT,LON`` in place of ``--map`` the stores are on the rotated grid of a
+regional window (``screamcast.rotation``): the native grid turned so that the centre of
+its face 3 lies on (LAT, LON), north still north there. ``lat``/``lon`` are the true
+positions of the rotated points (``--latlon`` rotated), the HRES fields are interpolated
+bilinearly from the 0.25 deg grid (no map file), ``phis``, ``sgh30`` and ``landfrac`` are
+the native arrays at the nearest native point, and ``coszr`` is computed at the true
+positions. The store attributes ``rotation_center`` and ``rotation_matrix`` record the
+rotation; ``run_screamcast_nudged.py --region-tiles`` reads it from the stores::
+
+    python scripts/ace/build_hres_forecast_stores.py \\
+        --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \\
+        --center=19.1417,-45.0 --out-dir DIR --cache GRIB_CACHE --phis PHIS \\
+        --latlon LATLON --scream-ref DIR --vert L128
+
 The forecast comes from ECMWF open data (``--archive opendata``, the default: 00 and
 12 UTC runs from 2024-03-05 12 UTC, every 3 h to +144 h then every 6 h to +240 h) or
 from WeatherBench2's ``hres`` store (``--archive wb2``: 00 and 12 UTC runs from 2016 to
@@ -77,6 +91,16 @@ from screamcast.initial_conditions.ic_store import (
     load_static_array,
 )
 from screamcast.initial_conditions.layout import NCOL, zarr_name
+from screamcast.rotation import (
+    bilinear_map,
+    load_rotated_latlon,
+    nearest_values,
+    parse_center,
+    rotation_attrs,
+    window_rotation,
+)
+
+HRES_NLAT, HRES_NLON = 721, 1440  # the 0.25 deg grid both archives give
 
 
 def parse_args() -> argparse.Namespace:
@@ -95,9 +119,21 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--opendata-root", default=OPENDATA_ROOT)
     p.add_argument("--wb2-zarr", default=WB2_HRES_FORECAST)
     p.add_argument("--fetch-workers", type=int, default=8)
-    p.add_argument("--map", required=True, help="ERA5 721x1440 -> ne1024pg2 map")
-    p.add_argument("--phis", required=True, help="SCREAM phis Zarr array")
-    p.add_argument("--latlon", required=True, help="NetCDF with lat/lon on ncol")
+    grid = p.add_mutually_exclusive_group(required=True)
+    grid.add_argument(
+        "--map", help="ERA5 721x1440 -> ne1024pg2 map (stores on the native grid)"
+    )
+    grid.add_argument(
+        "--center",
+        metavar="LAT,LON",
+        help="stores on the grid rotated to put face 3's centre at LAT,LON (degrees), "
+        "with bilinear weights instead of a map; a negative LAT needs the '=' form: "
+        "--center=-20,150",
+    )
+    p.add_argument("--phis", required=True, help="SCREAM phis Zarr array (native)")
+    p.add_argument(
+        "--latlon", required=True, help="NetCDF with lat/lon on ncol (native)"
+    )
     p.add_argument(
         "--scream-ref", required=True, help="dir with sgh30.zarr and landfrac.zarr"
     )
@@ -116,6 +152,13 @@ def parse_args() -> argparse.Namespace:
         p.error("--archive opendata needs --cache")
     if args.archive == "wb2" and any(lead not in WB2_LEADS for lead in args.leads):
         p.error("WeatherBench2 has leads 0 to 240 h every 6 h")
+    if args.center is not None:
+        try:
+            lat0, _ = parse_center(args.center)
+        except ValueError as e:
+            p.error(f"--center: {e}")
+        if abs(lat0) > 90.0:
+            p.error(f"--center latitude {lat0} is outside [-90, 90]")
     return args
 
 
@@ -144,8 +187,30 @@ def main() -> None:
     for name, arr in statics.items():
         if arr.shape != (NCOL,):
             raise SystemExit(f"{name} shape {arr.shape}, expected {(NCOL,)}")
+    rotation = {}
+    if args.center is None:
+        remap = load_map(args.map, device)
+    else:
+        center = parse_center(args.center)
+        matrix = window_rotation(lat_deg, lon_deg, *center)
+        rotation = rotation_attrs(center, matrix)
+        log(f"--center={args.center}: rotation matrix\n{matrix}")
+        native_lat_deg, native_lon_deg = lat_deg, lon_deg
+        lat, lon, lat_deg, lon_deg = load_rotated_latlon(args.latlon, matrix)
+        statics.update(
+            nearest_values(
+                native_lat_deg,
+                native_lon_deg,
+                lat_deg,
+                lon_deg,
+                {name: statics[name] for name in ("phis", "sgh30", "landfrac")},
+                device,
+            ),
+            lat=lat,
+            lon=lon,
+        )
+        remap = bilinear_map(lat_deg, lon_deg, HRES_NLAT, HRES_NLON, device)
     phis_dst = torch.from_numpy(statics["phis"]).to(device)
-    remap = load_map(args.map, device)
     vert, p0 = load_vert(args.vert)
     os.makedirs(args.out_dir, exist_ok=True)
     with ThreadPoolExecutor(args.write_workers, initializer=_lower_priority) as writers:
@@ -173,6 +238,8 @@ def main() -> None:
                 history_entry(argv),
                 writers,
             )
+            if rotation:  # consolidated by writer.close()
+                zarr.open_group(out, mode="r+").attrs.update(rotation)
             for name, arr in (
                 *statics.items(),
                 ("coszr", compute_coszr(valid, lat_deg, lon_deg)),
