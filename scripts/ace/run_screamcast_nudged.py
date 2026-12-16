@@ -1079,12 +1079,11 @@ def main() -> None:
         logger.setLevel(logging.CRITICAL + 1)
 
     npg = 2
-    if regional:
-        # the window's grid: the stores' rotation, the identity for native stores
+    if rotation:
+        # the true positions of the points of the stores' rotated grid
         grid_tgt = load_rotated_scrip_lonlat(args.grid_tgt, rotation_matrix(rotation))
         logger.info(
-            "--region-tiles: grid rotated to put face 3's centre at %s",
-            rotation["rotation_center"] if rotation else "0 N 90 W (native)",
+            "grid rotated to put face 3's centre at %s", rotation["rotation_center"]
         )
     else:
         grid_tgt = load_scrip_lonlat(args.grid_tgt)
