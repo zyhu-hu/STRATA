@@ -57,6 +57,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 import torch
@@ -70,6 +71,7 @@ from screamcast.initial_conditions.fast_ic import (
     load_map,
     load_vert,
     log,
+    remap_horizontal,
 )
 from screamcast.initial_conditions.hres_ic import (
     WB2_HRES_FORECAST,
@@ -92,7 +94,7 @@ from screamcast.initial_conditions.ic_store import (
 )
 from screamcast.initial_conditions.layout import NCOL, zarr_name
 from screamcast.rotation import (
-    bilinear_map,
+    bilinear_remap,
     load_rotated_latlon,
     nearest_values,
     parse_center,
@@ -127,7 +129,8 @@ def parse_args() -> argparse.Namespace:
         "--center",
         metavar="LAT,LON",
         help="stores on the grid rotated to put face 3's centre at LAT,LON (degrees), "
-        "with bilinear weights instead of a map; a negative LAT needs the '=' form: "
+        "interpolated bilinearly instead of with a map; a negative LAT needs the '=' "
+        "form: "
         "--center=-20,150",
     )
     p.add_argument("--phis", required=True, help="SCREAM phis Zarr array (native)")
@@ -189,7 +192,12 @@ def main() -> None:
             raise SystemExit(f"{name} shape {arr.shape}, expected {(NCOL,)}")
     rotation = {}
     if args.center is None:
-        remap = load_map(args.map, device)
+        map_matrix = load_map(args.map, device)
+        if map_matrix.shape != (NCOL, HRES_NLAT * HRES_NLON):
+            raise SystemExit(f"map shape {tuple(map_matrix.shape)} != the HRES grid")
+        remap = partial(
+            remap_horizontal, map_matrix, rows_per_chunk=args.rows_per_chunk
+        )
     else:
         center = parse_center(args.center)
         matrix = window_rotation(lat_deg, lon_deg, *center)
@@ -209,7 +217,7 @@ def main() -> None:
             lat=lat,
             lon=lon,
         )
-        remap = bilinear_map(lat_deg, lon_deg, HRES_NLAT, HRES_NLON, device)
+        remap = bilinear_remap(lat_deg, lon_deg, HRES_NLAT, HRES_NLON, device)
     phis_dst = torch.from_numpy(statics["phis"]).to(device)
     vert, p0 = load_vert(args.vert)
     os.makedirs(args.out_dir, exist_ok=True)
@@ -224,8 +232,6 @@ def main() -> None:
                     str(init), lead, args.wb2_zarr, args.fetch_workers
                 )
                 origin = f"{args.wb2_zarr} init {init} +{lead} h"
-            if remap.shape != (NCOL, state.sfc["ps"].size):
-                raise SystemExit(f"map shape {tuple(remap.shape)} != the HRES grid")
             valid = str(np.datetime64(init + np.timedelta64(lead, "h"), "s"))
             out = os.path.join(
                 args.out_dir, zarr_name(f"{args.tag_prefix}_f{lead:03d}")
@@ -245,9 +251,7 @@ def main() -> None:
                 ("coszr", compute_coszr(valid, lat_deg, lon_deg)),
             ):
                 writer.submit(name, 0, arr)
-            build_ic(
-                state, remap, phis_dst, vert, p0, args.rows_per_chunk, writer.submit
-            )
+            build_ic(state, remap, phis_dst, vert, p0, writer.submit)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             writer.close()

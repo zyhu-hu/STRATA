@@ -27,8 +27,7 @@ import torch
 
 from screamcast.regional_topology import WINDOW_FACE
 from screamcast.rotation import (
-    bilinear_links,
-    bilinear_map,
+    bilinear_remap,
     center_rotation,
     load_rotated_latlon,
     nearest_values,
@@ -168,19 +167,28 @@ def test_rotation_attributes_round_trip_and_native_is_the_identity():
         rotation_of({"rotation_center": [1.0, 2.0]})
 
 
-# ---------------------------------------------------------------- bilinear weights
+# ---------------------------------------------------------------- bilinear remap
 
 NLAT, NLON = 7, 12  # 30 deg steps
 LATS = np.linspace(90, -90, NLAT)
 LONS = np.arange(NLON) * 360.0 / NLON
 
 
-def _apply(lat, lon, field):
-    """The bilinear map of ``(lat, lon)`` applied to a ``(NLAT, NLON)`` field."""
-    remap = bilinear_map(
-        np.asarray(lat, float), np.asarray(lon, float), NLAT, NLON, torch.device("cpu")
+def _apply(lat, lon, fields):
+    """``bilinear_remap`` to ``(lat, lon)`` of ``(F, NLAT, NLON)`` fields: ``(F, n)``.
+    Two fields per chunk, so three fields take two chunks."""
+    remap = bilinear_remap(
+        np.asarray(lat, float),
+        np.asarray(lon, float),
+        NLAT,
+        NLON,
+        torch.device("cpu"),
+        fields_per_chunk=2,
     )
-    return (remap @ torch.from_numpy(field.ravel())[:, None])[:, 0].numpy()
+    flat = np.asarray(fields, np.float32).reshape(len(fields), NLAT * NLON)
+    out = remap(torch.from_numpy(flat.T.copy()))  # (n_a, F), as build_ic gives it
+    assert out.dtype == torch.float32
+    return out.numpy()
 
 
 def _scipy_periodic(lat, lon, field):
@@ -192,49 +200,52 @@ def _scipy_periodic(lat, lon, field):
     return interp(np.stack([lat, np.mod(lon, 360.0)], -1))
 
 
-def test_weights_are_a_convex_combination_of_four_cell_corners():
-    rng = np.random.default_rng(2)
-    lat = np.concatenate([rng.uniform(-90, 90, 300), [90.0, -90.0]])
-    lon = np.concatenate([rng.uniform(-180, 360, 300), [0.0, 359.99]])
-    cols, weights = bilinear_links(lat, lon, NLAT, NLON)
-    np.testing.assert_allclose(weights.sum(1), 1.0, atol=1e-12)
-    assert (weights >= 0).all() and (np.diff(cols, axis=1) > 0).all()
-    assert (
-        cols.min() >= 0 and cols.max() < NLAT * NLON
-    )  # the pole rows stay in the grid
-
-
-def test_a_field_linear_in_lat_and_lon_is_reproduced():
+def test_fields_linear_in_lat_and_lon_are_reproduced_each_in_its_row():
     rng = np.random.default_rng(3)
-    lat = rng.uniform(-90, 90, 300)
+    lat = rng.uniform(-89, 90, 300)
     lon = rng.uniform(0, LONS[-1], 300)  # inside the columns: no wrap
-    f = 2.0 + 0.5 * LATS[:, None] - 0.01 * LONS[None, :]
-    np.testing.assert_allclose(_apply(lat, lon, f), 2.0 + 0.5 * lat - 0.01 * lon)
+    coeffs = [(2.0, 0.5, -0.01), (-1.0, 0.0, 0.02), (0.0, -0.25, 0.0)]
+    fields = [a + b * LATS[:, None] + c * LONS[None, :] for a, b, c in coeffs]
+    got = _apply(lat, lon, fields)
+    assert got.shape == (3, 300)
+    for row, (a, b, c) in zip(got, coeffs):
+        np.testing.assert_allclose(row, a + b * lat + c * lon, atol=1e-4)
 
 
 def test_a_point_on_a_node_takes_its_value():
     rng = np.random.default_rng(4)
     field = rng.normal(size=(NLAT, NLON))
-    i, j = np.meshgrid(np.arange(NLAT), np.arange(NLON), indexing="ij")
-    got = _apply(LATS[i.ravel()], LONS[j.ravel()], field)
-    np.testing.assert_allclose(got, field.ravel(), rtol=0, atol=1e-12)
+    i, j = np.meshgrid(np.arange(NLAT - 1), np.arange(NLON), indexing="ij")
+    got = _apply(LATS[i.ravel()], LONS[j.ravel()], [field])[0]
+    np.testing.assert_allclose(got, field[:-1].ravel(), rtol=0, atol=1e-6)
 
 
-def test_matches_scipy_with_the_longitude_wrap_and_the_pole_rows():
+def test_matches_scipy_with_the_longitude_wrap_and_the_north_pole_row():
     rng = np.random.default_rng(5)
     field = rng.normal(size=(NLAT, NLON))
-    lat = np.concatenate([rng.uniform(-90, 90, 200), [90.0, -90.0, 85.0, -88.0]])
-    lon = np.concatenate([rng.uniform(-180, 360, 200), [10.0, 200.0, 350.0, 359.0]])
+    lat = np.concatenate([rng.uniform(-89, 90, 200), [90.0, 85.0, -88.0]])
+    lon = np.concatenate([rng.uniform(-180, 360, 200), [10.0, 350.0, 359.0]])
     np.testing.assert_allclose(
-        _apply(lat, lon, field), _scipy_periodic(lat, lon, field), atol=1e-12
+        _apply(lat, lon, [field])[0], _scipy_periodic(lat, lon, field), atol=1e-6
     )
     # past the last column (330 E) a point blends it with column 0
-    got = _apply([0.0], [345.0], field)
-    np.testing.assert_allclose(got, 0.5 * (field[3, -1] + field[3, 0]), atol=1e-12)
-    # on a pole row only that row contributes
-    np.testing.assert_allclose(
-        _apply([90.0], [45.0], field), 0.5 * (field[0, 1] + field[0, 2]), atol=1e-12
-    )
+    got = _apply([0.0], [345.0], [field])[0]
+    np.testing.assert_allclose(got, 0.5 * (field[3, -1] + field[3, 0]), atol=1e-6)
+    # on the north pole row only that row contributes
+    got = _apply([90.0], [45.0], [field])[0]
+    np.testing.assert_allclose(got, 0.5 * (field[0, 1] + field[0, 2]), atol=1e-6)
+
+
+def test_a_point_the_regridder_cannot_place_is_refused():
+    """earth2grid's regridder gives NaN at the south pole itself."""
+    with pytest.raises(ValueError, match="outside the regular grid"):
+        bilinear_remap(
+            np.array([10.0, -90.0]),
+            np.array([5.0, 20.0]),
+            NLAT,
+            NLON,
+            torch.device("cpu"),
+        )
 
 
 # ---------------------------------------------------------------- nearest statics

@@ -51,6 +51,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 import torch
@@ -68,6 +69,7 @@ from screamcast.initial_conditions.fast_ic import (
     load_map,
     load_vert,
     log,
+    remap_horizontal,
 )
 from screamcast.initial_conditions.ic_store import (
     compute_coszr,
@@ -281,11 +283,10 @@ def main() -> None:
             writer.submit(name, 0, arr)
         build_ic(
             hres,
-            remap,
+            partial(remap_horizontal, remap, rows_per_chunk=args.rows_per_chunk),
             torch.from_numpy(statics["phis"]).to(device),
             vert,
             p0,
-            args.rows_per_chunk,
             writer.submit,
         )
         if device.type == "cuda":

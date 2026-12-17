@@ -88,6 +88,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 
 import netCDF4
 import numpy as np
@@ -420,22 +421,23 @@ def potential_temperature(t: torch.Tensor, p: torch.Tensor, p0: float):
 
 def build_ic(
     era5: Era5,
-    remap: torch.Tensor,
+    remap: Callable[[torch.Tensor], torch.Tensor],
     phis_dst: torch.Tensor,
     vert: dict[str, np.ndarray],
     p0: float,
-    rows_per_chunk: int,
     emit: Callable[[str, int, torch.Tensor], None],
 ) -> None:
     """Run the HICCUP steps on device and ``emit(name, j, field)`` each output.
 
+    ``remap`` takes the (n_a, F) float32 source fields to (F, ncol) float32:
+    ``remap_horizontal`` with a map file, or another interpolation to the columns.
     3D outputs are emitted per output level ``j`` as (ncol,) float32; ``T_2m``
     and ``ps`` are emitted with ``j = 0``. ``phis_dst`` is the float32 SCREAM
     PHIS on device.
     """
     device = phis_dst.device
     nk = era5.plev_pa.size
-    n_a = remap.shape[1]
+    n_a = era5.sfc["ps"].size
     atm_names = list(ATM_FIELDS)
     src = torch.cat(
         [
@@ -448,7 +450,7 @@ def build_ic(
         ],
         dim=1,
     )
-    dst = remap_horizontal(remap, src, rows_per_chunk)
+    dst = remap(src)
     del src
     fields = {name: dst[i * nk : (i + 1) * nk] for i, name in enumerate(atm_names)}
     ps_era5, phis_era5, t_2m = dst[len(atm_names) * nk :]
@@ -697,7 +699,14 @@ def main() -> None:
         )
         for name, arr in (*statics.items(), ("coszr", coszr)):
             writer.submit(name, 0, arr)
-        build_ic(era5, remap, phis_dst, vert, p0, args.rows_per_chunk, writer.submit)
+        build_ic(
+            era5,
+            partial(remap_horizontal, remap, rows_per_chunk=args.rows_per_chunk),
+            phis_dst,
+            vert,
+            p0,
+            writer.submit,
+        )
         torch.cuda.synchronize()
         stage("GPU remap and adjustments")
         if closing is not None:

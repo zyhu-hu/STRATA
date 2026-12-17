@@ -64,8 +64,8 @@ flat `ncol` order are unchanged); only its true position moves. In the stores:
 
 - `lat` and `lon` are the true positions of the rotated points;
 - the HRES fields are interpolated bilinearly in latitude and longitude from the
-  regular 0.25 deg grid (no remap file), then go through the same steps as `fast_ic`
-  and `hres_ic` (`fast_ic.build_ic`);
+  regular 0.25 deg grid (earth2grid's regridder, no remap file), then go through the
+  same steps as `fast_ic` and `hres_ic` (`fast_ic.build_ic`);
 - `phis`, `sgh30` and `landfrac` are the native SCREAM arrays at the nearest native
   point, as the model regrids its own static fields;
 - `coszr` is computed at the true positions;

@@ -14,6 +14,8 @@
 # limitations under the License.
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 import pytest
 import torch
@@ -209,7 +211,8 @@ def test_isothermal_atmosphere_at_rest_gives_closed_form_ic():
         assert (name, j) not in emitted
         emitted[name, j] = field.numpy()
 
-    F.build_ic(era5, identity, torch.from_numpy(phis), vert, P0, 2, emit)
+    remap = partial(F.remap_horizontal, identity, rows_per_chunk=2)
+    F.build_ic(era5, remap, torch.from_numpy(phis), vert, P0, emit)
 
     assert len(emitted) == len(VARS_3D) * NLEV_SUBSET + 2
     assert np.array_equal(emitted["ps", 0], ps)
@@ -303,9 +306,8 @@ def _run_build_ic(era5: F.Era5, phis_dst: np.ndarray) -> dict:
         emitted[name, j] = field.numpy()
 
     ncol = phis_dst.size
-    F.build_ic(
-        era5, _identity_map(ncol), torch.from_numpy(phis_dst), _toy_vert(), P0, 2, emit
-    )
+    remap = partial(F.remap_horizontal, _identity_map(ncol), rows_per_chunk=2)
+    F.build_ic(era5, remap, torch.from_numpy(phis_dst), _toy_vert(), P0, emit)
     return emitted
 
 

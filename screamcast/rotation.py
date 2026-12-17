@@ -24,18 +24,19 @@ point and never meets a face edge.
 A store built on the rotated grid (``scripts/ace/build_hres_forecast_stores.py
 --center``) holds the true positions in its ``lat``/``lon`` and records the rotation in
 its attributes (``rotation_attrs``); a store without them is on the native grid.
-Fields come from the regular 0.25 deg grid by bilinear weights (``bilinear_map``) and
-the SCREAM statics by nearest neighbour (``nearest_values``).
+Fields come from the regular 0.25 deg grid by earth2grid's bilinear regridder
+(``bilinear_remap``) and the SCREAM statics by nearest neighbour (``nearest_values``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import numpy as np
 import torch
 import xarray as xr
 from earth2grid import KNNS2Interpolator
+from earth2grid.latlon import equiangular_lat_lon_grid
 
 from screamcast.initial_conditions.ic_store import load_latlon
 from screamcast.regional_topology import WINDOW_FACE
@@ -191,53 +192,38 @@ def rotation_matrix(rotation: dict) -> np.ndarray:
     return np.asarray(rotation["rotation_matrix"], np.float64).reshape(3, 3)
 
 
-def bilinear_links(
-    lat_deg: np.ndarray, lon_deg: np.ndarray, nlat: int, nlon: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Bilinear (lat, lon) links of each point from the regular grid ``fast_ic`` and
-    ``hres_ic`` remap from: ``nlat`` latitudes from 90 to -90 (uniform, north to south),
-    ``nlon`` longitudes from 0 E every 360/nlon deg, flat index ``ilat * nlon + ilon``.
-
-    Returns ``(n, 4)`` 0-based source columns (sorted per row) and their weights: the
-    four corners of the point's cell. Longitude is periodic (past the last column it
-    wraps to column 0); the pole rows 0 and nlat-1 are ordinary rows."""
-    dlat, dlon = 180.0 / (nlat - 1), 360.0 / nlon
-    y = (90.0 - lat_deg) / dlat  # 0 at the north pole row
-    i0 = np.clip(np.floor(y).astype(np.int64), 0, nlat - 2)
-    wy = np.clip(y - i0, 0.0, 1.0)
-    x = np.mod(lon_deg, 360.0) / dlon
-    j0 = np.floor(x).astype(np.int64)
-    wx = x - j0
-    j0 = np.mod(j0, nlon)  # x can round up to nlon
-    j1 = np.mod(j0 + 1, nlon)  # past the last column: column 0
-    cols = np.stack(
-        [i0 * nlon + j0, i0 * nlon + j1, (i0 + 1) * nlon + j0, (i0 + 1) * nlon + j1],
-        axis=1,
-    )
-    weights = np.stack(
-        [(1 - wy) * (1 - wx), (1 - wy) * wx, wy * (1 - wx), wy * wx], axis=1
-    )
-    order = np.argsort(cols, axis=1, kind="stable")
-    return np.take_along_axis(cols, order, 1), np.take_along_axis(weights, order, 1)
-
-
-def bilinear_map(
+def bilinear_remap(
     lat_deg: np.ndarray,
     lon_deg: np.ndarray,
     nlat: int,
     nlon: int,
     device: torch.device,
-) -> torch.Tensor:
-    """``bilinear_links`` as the ``(n, nlat * nlon)`` float64 CSR matrix that
-    ``fast_ic.load_map`` returns for a map file."""
-    cols, weights = bilinear_links(lat_deg, lon_deg, nlat, nlon)
-    crow = np.arange(0, cols.size + 1, cols.shape[1], dtype=np.int64)
-    return torch.sparse_csr_tensor(
-        torch.from_numpy(crow).to(device),
-        torch.from_numpy(cols.ravel()).to(device),
-        torch.from_numpy(weights.ravel()).to(device),
-        size=(cols.shape[0], nlat * nlon),
+    fields_per_chunk: int = 8,
+) -> Callable[[torch.Tensor], torch.Tensor]:
+    """The ``remap`` of ``fast_ic.build_ic`` from the regular grid ``fast_ic`` and
+    ``hres_ic`` read (``nlat`` latitudes from 90 to -90, ``nlon`` longitudes from 0 E,
+    flat index ``ilat * nlon + ilon``) to the points: ``(nlat * nlon, F)`` float32
+    fields to ``(F, n)`` float32, summed in float64. The weights are earth2grid's
+    bilinear regridder (longitude periodic); a point it cannot place is refused."""
+    regrid = (
+        equiangular_lat_lon_grid(nlat, nlon)
+        .get_bilinear_regridder_to(lat_deg, lon_deg)
+        .to(device)
     )
+    ones = torch.ones(1, nlat, nlon, dtype=torch.float64, device=device)
+    if not torch.isfinite(regrid(ones)).all():
+        raise ValueError("a point lies outside the regular grid (the south pole)")
+
+    def remap(src: torch.Tensor) -> torch.Tensor:
+        fields = src.T.reshape(-1, nlat, nlon)
+        return torch.cat(
+            [
+                regrid(fields[i : i + fields_per_chunk].double()).float()
+                for i in range(0, fields.shape[0], fields_per_chunk)
+            ]
+        )
+
+    return remap
 
 
 def nearest_values(
