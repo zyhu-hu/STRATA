@@ -101,16 +101,7 @@ from screamcast.regional_topology import (
     centred_region,
     parse_region_tiles,
 )
-from screamcast.replay import (
-    DEFAULT_VARS as REPLAY_DEFAULT_VARS,
-)
-from screamcast.replay import (
-    Replay,
-    analysis_hours,
-    level_ramp_weights,
-    replay_plan,
-    run_with_replay,
-)
+from screamcast.replay import Replay
 from screamcast.rotation import rotate_stored, rotation_matrix, rotation_of
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
@@ -364,7 +355,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--replay-vars",
-        default=",".join(REPLAY_DEFAULT_VARS),
+        default=",".join(Replay.DEFAULT_VARS),
         help=(
             "Comma-separated input variables that receive the increment, all levels "
             "of each (strata_v1: any of the default; e.g. leave out omega or T_2m). "
@@ -761,7 +752,7 @@ def subset_channels(x_tensor, source_vars, target_vars):
 def replay_stepper(
     model, steps_per_hour: int, pad, unpad, topology, write_step, **run_kwargs
 ):
-    """``advance_hour`` of ``run_with_replay``: one hour of ``run_scream``, its steps
+    """``advance_hour`` of ``Replay.run``: one hour of ``run_scream``, its steps
     numbered from ``(hour - 1) * steps_per_hour``. A tile-jittered model is set to that
     step first, so a window re-run after a rewind sees the jitter offsets of its first
     run, and a replay with a zero increment is the run without replay."""
@@ -1468,24 +1459,11 @@ def main() -> None:
     )
     replay = None
     replay_target = None
-    plan = []
-    analyses: set[int] = set()
     if args.replay:
         steps_per_hour = round(1.0 / dt_hours)
         if abs(steps_per_hour * dt_hours - 1.0) > 1e-9 or n_steps % steps_per_hour:
             raise ValueError(
                 f"--replay needs whole hours: {n_steps} steps of {dt_hours * 60:g} min"
-            )
-        driver_hours = {int(h) for h, *_ in drivers if float(h).is_integer()}
-        plan = replay_plan(
-            n_steps // steps_per_hour, args.replay_every_hours, driver_hours
-        )
-        analyses = set(analysis_hours(plan))
-        if not analyses:
-            raise ValueError(
-                f"--replay: no analysis fits; drivers at {sorted(driver_hours)} h, "
-                f"every {args.replay_every_hours} h, run of {n_steps // steps_per_hour} h "
-                "(an analysis at t needs t + every/2 <= the run length)"
             )
         replay = Replay(
             in_vars=list(in_coords["variable"]),
@@ -1496,30 +1474,31 @@ def main() -> None:
             topology=topology,
             ell_half=args.replay_ell_half,
             window_steps=args.replay_every_hours * steps_per_hour,
+            n_hours=n_steps // steps_per_hour,
+            every_hours=args.replay_every_hours,
+            driver_hours={int(h) for h, *_ in drivers if float(h).is_integer()},
             omega_lmax=args.sht_omega_lmax,
-            level_weights=(
-                None
-                if level_ramp is None
-                else level_ramp_weights(hyam, hybm, *level_ramp)
-            ),
+            level_ramp=level_ramp,
+            hyam=hyam,
+            hybm=hybm,
         ).to(device)
-        if level_ramp is not None:
+        if replay.level_weights is not None:
             logger.info(
                 "replay level ramp %s hPa: weight by level %s",
                 args.replay_level_ramp,
-                np.round(level_ramp_weights(hyam, hybm, *level_ramp), 3).tolist(),
+                np.round(replay.level_weights, 3).tolist(),
             )
         logger.info(
             "REPLAY every %d h at +%s h, ell_half=%g (lmax %d), %d channels",
             args.replay_every_hours,
-            sorted(analyses),
+            replay.analyses,
             args.replay_ell_half,
             replay.lmax,
             len(replay.channels),
         )
 
         def replay_target(hours: float, full: torch.Tensor) -> None:
-            if hours in analyses:
+            if hours in replay.analyses:
                 replay.add_target(int(hours), topology.faces_to_local_tiles(full))
                 logger.info("replay target +%g h loaded", hours)
 
@@ -1570,7 +1549,7 @@ def main() -> None:
     in_vars = list(in_coords["variable"])
     if replay is not None:
         for driver in drivers:
-            if driver[0] in analyses and int(driver[0]) not in replay.targets:
+            if driver[0] in replay.analyses and int(driver[0]) not in replay.targets:
                 replay_target(
                     driver[0], load_driver(args, topology, driver, in_vars, device)
                 )
@@ -1826,9 +1805,8 @@ def main() -> None:
                 )
             return forcing
 
-        run_with_replay(
+        replay.run(
             (x0, coords),
-            plan,
             advance_hour,
             increment,
             copy=lambda state: (state[0].clone(), dict(state[1])),

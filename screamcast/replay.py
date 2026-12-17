@@ -25,10 +25,10 @@ every step of the window centred on t: the run is rewound to t - every/2 and run
 to t + every/2. Half of the increment is in by t; spreading it over the window keeps the
 model from a shock. Scales below the taper are STRATA's own throughout.
 
-``replay_plan`` is the schedule, ``Replay`` computes the increments of a distributed
-run (each rank analyses its own blocks, the coefficients are all-reduced, each rank
-evaluates them on its own pixels) and ``run_with_replay`` executes the schedule with a
-caller-supplied stepper.
+``Replay`` holds the schedule of a run (``replay_plan``), computes the increments of a
+distributed run (each rank analyses its own blocks, the coefficients are all-reduced,
+each rank evaluates them on its own pixels) and executes the schedule with a
+caller-supplied stepper (``Replay.run``, ``run_with_replay``).
 
 A regional run analyses the blocks of its window only. The low-pass of the window
 increment ``m delta`` (``m`` the window indicator) gives a cell near the window edge only
@@ -58,7 +58,6 @@ from screamcast.sht_chunked import (
 )
 
 BLOCK = 8  # fine pixels per analysis block side (ne1024pg2 -> ne128pg2)
-DEFAULT_VARS = ("U", "V", "PotentialTemperature", "qv", "z_mid", "omega", "T_2m")
 
 
 class StepKind(Enum):
@@ -201,18 +200,24 @@ def block_cells(
 
 
 class Replay(torch.nn.Module):
-    """Large-scale increments of a distributed (global or regional) STRATA run.
+    """Schedule and large-scale increments of a distributed (global or regional) STRATA
+    run.
 
-    ``lat_face``, ``lon_face`` (degrees) and ``area_face`` (steradians) are the
-    ``(6, n, n)`` grid. Driver states are added with ``add_target`` as this rank's
-    interior tiles; ``increment`` returns the forcing added after each step of the
-    window centred on an analysis. With ``omega_lmax > 0`` (the run's omega high-pass)
+    ``plan`` is the ``replay_plan`` of an ``n_hours`` run replayed every ``every_hours``
+    with driver states at ``driver_hours``, ``analyses`` its analysis hours (a schedule
+    without one is refused), and ``run`` executes it. ``lat_face``, ``lon_face``
+    (degrees) and ``area_face`` (steradians) are the ``(6, n, n)`` grid. Driver states
+    are added with ``add_target`` as this rank's interior tiles; ``increment`` returns
+    the forcing added after each step of the window centred on an analysis. With ``omega_lmax > 0`` (the run's omega high-pass)
     the omega increment keeps no degree the high-pass removes. A regional run divides
     the low-passed increment by the low-passed window indicator, computed once at the
-    first analysis. ``level_weights`` (one per model level, e.g. ``level_ramp_weights``)
-    scales the increment of each 3D channel by its level's weight; surface channels are
-    not scaled.
+    first analysis. ``level_ramp`` (PFULL, PZERO in hPa) scales the increment of each 3D
+    channel by its level's ``level_ramp_weights`` from ``hyam`` and ``hybm`` (kept as
+    ``level_weights``, None without a ramp); surface channels are not scaled.
     """
+
+    # replayed by default (the runner's --replay-vars)
+    DEFAULT_VARS = ("U", "V", "PotentialTemperature", "qv", "z_mid", "omega", "T_2m")
 
     def __init__(
         self,
@@ -225,11 +230,27 @@ class Replay(torch.nn.Module):
         topology: TileTopology,
         ell_half: float,
         window_steps: int,
+        n_hours: int,
+        every_hours: int,
+        driver_hours: set[int],
         omega_lmax: int = 0,
-        level_weights: np.ndarray | None = None,
+        level_ramp: tuple[float, float] | None = None,
+        hyam: np.ndarray | None = None,
+        hybm: np.ndarray | None = None,
         block: int = BLOCK,
     ) -> None:
         super().__init__()
+        self.plan = replay_plan(n_hours, every_hours, driver_hours)
+        self.analyses = analysis_hours(self.plan)
+        if not self.analyses:
+            raise ValueError(
+                f"no analysis fits; drivers at {sorted(driver_hours)} h, every "
+                f"{every_hours} h, run of {n_hours} h (an analysis at t needs "
+                "t + every/2 <= the run length)"
+            )
+        self.level_weights = (
+            None if level_ramp is None else level_ramp_weights(hyam, hybm, *level_ramp)
+        )
         if topology.tile_size % block:
             raise ValueError(
                 f"tile size {topology.tile_size} is not a multiple of {block}"
@@ -282,12 +303,12 @@ class Replay(torch.nn.Module):
             if omega_lmax > 0 and stem == "omega" and level is not None:
                 # the high-pass removes degrees below omega_lmax (sht_omega_filter)
                 gain[row, : omega_lmax**2] = 0.0
-            if level_weights is not None and level is not None:
-                if level >= len(level_weights):
+            if self.level_weights is not None and level is not None:
+                if level >= len(self.level_weights):
                     raise ValueError(
-                        f"{name}: no level weight ({len(level_weights)} levels)"
+                        f"{name}: no level weight ({len(self.level_weights)} levels)"
                     )
-                gain[row] *= float(level_weights[level])
+                gain[row] *= float(self.level_weights[level])
         self.register_buffer("gain", gain, persistent=False)
         self.regional = isinstance(topology, RegionalTileTopology)
         # K*(m) on the blocks and on the fine pixels, set by the first analysis
@@ -368,6 +389,17 @@ class Replay(torch.nn.Module):
             / self.window_steps
         )
         return forcing, stats
+
+    def run(
+        self,
+        state,
+        advance_hour: Stepper,
+        increment: Callable[[object, int], torch.Tensor],
+        copy: Callable[[object], object],
+    ):
+        """Execute ``plan`` from ``state`` (``run_with_replay``); returns the final
+        state."""
+        return run_with_replay(state, self.plan, advance_hour, increment, copy)
 
 
 Stepper = Callable[[object, int, torch.Tensor | None, bool], object]

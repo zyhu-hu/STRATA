@@ -116,7 +116,14 @@ def _topology(world_size=1, rank=0, region=None) -> TileTopology:
     return TileTopology(**kw)
 
 
-def _replay(topology, omega_lmax=0, window_steps=36, **kwargs) -> Replay:
+def _replay(
+    topology,
+    omega_lmax=0,
+    window_steps=36,
+    n_hours=24,
+    driver_hours=frozenset({6, 12, 18}),
+    **kwargs,
+) -> Replay:
     lat, lon = (a.numpy() for a in _cube_latlon(FACE, 0))
     return Replay(
         in_vars=IN_VARS,
@@ -127,6 +134,9 @@ def _replay(topology, omega_lmax=0, window_steps=36, **kwargs) -> Replay:
         topology=topology,
         ell_half=ELL_HALF,
         window_steps=window_steps,
+        n_hours=n_hours,
+        every_hours=6,
+        driver_hours=driver_hours,
         omega_lmax=omega_lmax,
         **kwargs,
     )
@@ -280,12 +290,14 @@ def test_level_ramp_weights_at_closed_form_pressures():
 
 
 def test_level_ramp_leaves_zero_weight_levels_untouched():
-    """Level 8 has weight 0 (near the surface), level 9 one half; T_2m is a surface
-    channel and is not weighted."""
+    """With the ramp 800 -> 900 hPa, level 8 (950 hPa) has weight 0, level 9 (850 hPa)
+    one half; T_2m is a surface channel and is not weighted."""
     topo = _topology()
-    weights = np.ones(10)
-    weights[8], weights[9] = 0.0, 0.5
-    rep = _replay(topo, window_steps=1, level_weights=weights)
+    p_hpa = np.array([100.0] * 8 + [950.0, 850.0])
+    hyam, hybm = np.zeros(10), p_hpa / 1e3  # hyam + hybm = p / 1000 hPa
+    rep = _replay(topo, window_steps=1, level_ramp=(800.0, 900.0), hyam=hyam, hybm=hybm)
+    assert rep.level_weights[8] == 0.0
+    assert _replay(topo).level_weights is None
     state = _state()
     target = state + 2.0  # every channel, including omega_8 and coszr
     rep.add_target(6, _local(topo, target))
@@ -306,6 +318,33 @@ def test_non_finite_driver_is_refused():
 
 
 # ------------------------------------------------------------------ execution
+
+
+def test_replay_keeps_the_schedule_of_replay_plan():
+    topo = _topology()
+    rep = _replay(topo, n_hours=24, driver_hours={6, 18})  # no driver at 12
+    assert rep.plan == replay_plan(24, 6, {6, 18})
+    assert rep.analyses == [6, 18]
+    with pytest.raises(ValueError, match="no analysis fits"):
+        _replay(topo, n_hours=8, driver_hours={6})
+
+
+def test_replay_run_executes_its_plan():
+    """Run of 9 h, analysis at 6: hours 1-3 free, 4-6 predicted (not written), then
+    4-9 forced by the increment of 6 from the snapshot at 3."""
+    rep = _replay(_topology(), n_hours=9, driver_hours={6})
+    calls = []
+
+    def advance(state, hour, forcing, write):
+        calls.append((hour, forcing, write))
+        return state + 1.0 + (0.0 if forcing is None else forcing)
+
+    final = rep.run(0.0, advance, lambda state, hour: 10.0 * hour, lambda s: s)
+    free = [(h, None, True) for h in (1, 2, 3)]
+    predicted = [(h, None, False) for h in (4, 5, 6)]
+    forced = [(h, 60.0, True) for h in range(4, 10)]
+    assert calls == free + predicted + forced
+    assert final == 3.0 + 6 * 61.0
 
 
 def _identity_run(n_hours, every, target_of, steps_per_hour=6, drift=0.0):
