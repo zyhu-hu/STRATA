@@ -325,7 +325,9 @@ class Replay(torch.nn.Module):
         """Driver state at ``+hour`` as this rank's ``(1, C_in, tiles, ts, ts)`` tiles."""
         sel = local_tiles[0, self.channel_index.to(local_tiles.device)]
         blocks = self._blocks(sel).to(self.gain.device)
-        if not torch.isfinite(blocks).all():
+        # all-reduced, so that every rank raises and none waits in a later collective
+        bad = self._all_reduce((~torch.isfinite(blocks)).sum().double().reshape(1))
+        if bad.item() > 0:
             raise ValueError(f"replay driver at +{hour} h has non-finite values")
         self.drivers[hour] = blocks
 

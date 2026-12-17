@@ -43,8 +43,8 @@ and scales below the taper stay STRATA's own throughout.
   condition: they follow the driver in every input variable.
 - An analysis at `t` needs a driver at `t` and `t + every/2` within the run. A 24 h run
   with drivers every 6 h to +24 h is replayed at +6, +12 and +18 h; the last 3 hours are
-  a free forecast. Build drivers to +30 h and run 27 h or more (`--n-steps 162`) to
-  replay at +24 h too.
+  a free forecast. Run 27 h or more (`--n-steps 162`) to replay at +24 h too; a
+  window then needs drivers to +30 h for its boundary tiles.
 - Only the final trajectory is written: every output hour once, in order. The predictor
   windows that are re-run are not written.
 - Each analysis re-runs 3 hours, so a 24 h run replayed at +6, +12 and +18 h costs 33
@@ -72,8 +72,8 @@ pixels.
 
 ## Drivers
 
-The drivers are full-resolution one-frame stores, one per driver time (about 9 GB each),
-built beforehand with the same steps as the initial condition (`fast_ic.build_ic`; see
+The drivers are full-resolution one-frame stores, one per driver time (about 9 GB each
+on the native grid, about 16 GB on a rotated grid), built beforehand with the same steps as the initial condition (`fast_ic.build_ic`; see
 [initial_conditions.md](initial_conditions.md) for the map, statics and L128 file).
 `--driver-stores` takes them in any order; their `initial_time` attributes are the valid
 times. The replay uses each only as 8 x 8-block means at its analysis hours.

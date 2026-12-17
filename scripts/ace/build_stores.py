@@ -115,7 +115,7 @@ def parse_args() -> argparse.Namespace:
         choices=SOURCES,
         default="hres-forecast",
         help="HRES forecast (ECMWF open data from 2024-03-05 12 UTC, or WeatherBench2 "
-        "2016-2022), HRES analysis (WeatherBench2 2016-2022) or ERA5 (ARCO)",
+        "2016 to 2023-01-10), HRES analysis (WeatherBench2 2016-2022) or ERA5 (ARCO)",
     )
     p.add_argument("--init", required=True, help="start, YYYY-MM-DDTHH (UTC)")
     p.add_argument("--leads", required=True, nargs="+", type=int, help="hours")
@@ -227,6 +227,9 @@ def main() -> None:
                 )
             except ValueError as e:
                 raise SystemExit(str(e)) from None
+            for name, field in {**state.atm, **state.sfc}.items():
+                if not np.isfinite(field).all():
+                    raise SystemExit(f"{origin}: {name} has non-finite values")
             out = os.path.join(
                 args.out_dir, zarr_name(f"{args.tag_prefix}_f{lead:03d}")
             )

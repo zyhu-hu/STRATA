@@ -321,7 +321,8 @@ earth2studio's cache, `EARTH2STUDIO_CACHE`.
   west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The stores'
   grid is rotated so that the window sits in the middle of a cube face wherever it is.
   The window's edge is a one-tile frame of boundary tiles that follows the driver's
-  large-scale change, so a window always needs a driver (`--driver-stores`). A 24 h
+  large-scale change, so a window started from a store needs driver stores
+  (`--driver-stores`). A 24 h
   run takes about 5 minutes for a 4 x 4 window and about 6 minutes for an 8 x 4 window
   on one node of 8 H100 GPUs, start-up included.
 
@@ -333,7 +334,8 @@ earth2studio's cache, `EARTH2STUDIO_CACHE`.
   driver and the scales below stay STRATA's. The difference between the driver and the
   run, averaged on 40 km blocks and low-passed on the sphere, is added over the 6 hours
   centered on that time (an incremental analysis update). A 24 h run is replayed at +6,
-  +12 and +18 h; run 27 h (`--n-steps 162`) to replay at +24 h too. Tuning:
+  +12 and +18 h; to replay at +24 h too, build drivers to +30 h (`--leads 0 6 12 18 24
+  30`) and run 27 h (`--n-steps 162`). Tuning:
   `--replay-every-hours` (6), `--replay-ell-half` (160, the scale where the increment is
   halved, about 250 km), `--replay-vars` (default all seven model inputs) and
   `--replay-level-ramp 800,900` (leave the boundary layer free).

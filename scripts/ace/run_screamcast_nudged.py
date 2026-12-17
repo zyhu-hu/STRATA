@@ -293,9 +293,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Driver of the boundary tiles of --window-tiles, which hold the initial "
             "state plus the driver's large-scale change since the start, "
             "IC + (smooth(D(t)) - smooth(D(t0))), and of --replay: one-frame stores "
-            "built by screamcast/initial_conditions/ (same layout as --ic-store), one "
-            "per driver time, e.g. HRES forecast leads 0, 6, ..., 24 h "
-            "(scripts/ace/build_stores.py). Their initial_time "
+            "built by scripts/ace/build_stores.py (same layout as --ic-store), one "
+            "per driver time, e.g. HRES forecast leads 0, 6, ..., 24 h. Their "
+            "initial_time "
             "attributes are the valid times. A missing 0 h driver is taken from the "
             "initial condition itself. Without this option the driver is read from "
             "SCREAM_MAIN_ZARR_PATH every --driver-every-hours (not with --ic-store)."
@@ -967,6 +967,12 @@ def main() -> None:
             raise ValueError("--pressure-levels does not support --window-tiles yet")
         if args.boundary_smooth_px < 1:
             raise ValueError("--boundary-smooth-px must be >= 1")
+        outer = [(n + 2) * args.tile_size for n in window_tiles]
+        if any(side % args.boundary_smooth_px for side in outer):
+            raise ValueError(
+                f"--boundary-smooth-px {args.boundary_smooth_px} must divide the "
+                f"window with its boundary tiles, {outer[0]} x {outer[1]} px"
+            )
         if not args.driver_stores and args.ic_store is not None:
             raise ValueError(
                 "--window-tiles with --ic-store needs --driver-stores "
@@ -996,6 +1002,8 @@ def main() -> None:
     if args.replay:
         if correction != "none":
             raise ValueError("--replay needs --correction none")
+        if not args.replay_ell_half > 0:
+            raise ValueError("--replay-ell-half must be positive")
         if not args.driver_stores and args.ic_store is not None:
             raise ValueError(
                 "--replay with --ic-store needs --driver-stores "

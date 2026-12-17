@@ -67,14 +67,16 @@ flat `ncol` order are unchanged); only its true position moves. In the stores:
   regular 0.25 deg grid (earth2grid's regridder, no remap file), then go through the
   same steps as `fast_ic` and `hres_ic` (`fast_ic.build_ic`);
 - `phis`, `sgh30` and `landfrac` are the native SCREAM arrays at the nearest native
-  point, as the model regrids its own static fields;
+  point. The model regrids its own static fields the same way, in float32 where the
+  builder uses float64, so the two can pick neighbouring native points at a few
+  pixels in 10,000;
 - `coszr` is computed at the true positions;
 - the attributes `rotation_center` and `rotation_matrix` (the 3 x 3 matrix applied to
   unit vectors) record the rotation. A store without them is on the native grid.
 
 The runner reads the rotation from `--ic-store` and rotates the padded grid of
 `--grid-tgt` the same way before anything uses it: the model's static fields and
-`coszr`, the halo interpolation, the replay's analysis and the output. Every
+`coszr`, the replay's analysis and the output. Every
 `--driver-stores` store must carry the same rotation, or the run stops at start-up. A
 rotated store needs `--window-tiles`: a global run reads the native grid. Native stores
 (built with `--map`, and every store of `fast_ic` and `hres_ic`) are the identity
@@ -159,8 +161,8 @@ files cached, and 2 min 42 s from WeatherBench2 (`--source hres-forecast-wb2`).
 The breakdown below is from the earlier native-grid windows (`--region
 face,i0,i1,j0,j1`, since removed), on one node of 8 NVIDIA H100 80 GB GPUs (2026-11-17), Hurricane Helene with the HRES forecast of 2024-09-25 12 UTC as the
 driver (5 stores, +0 to +24 h). The per-step cost depends on the number of tiles, not
-on where the window is. Building the 5 HRES stores (`build_stores.py --map`, one
-GPU, downloads included) took 134 s.
+on where the window is. Building the 5 native-grid HRES stores (one GPU, downloads
+included) took 134 s with the builder of that time, which read the GRIB files itself.
 
 | Step (native-grid windows) | 8 x 8 tiles (64) | 4 x 4 tiles (16) |
 |---|---|---|
@@ -200,4 +202,7 @@ several times the per-step times above.
 - On the rotated grid the initial condition and the drivers are interpolated bilinearly
   from the 0.25 deg HRES grid instead of the conservative map of the native grid, and the
   SCREAM statics are taken from the nearest native point.
+- The boundary tiles hold the initial state plus the driver's smoothed change, with no
+  bound on the result: a positive field such as `qv` can become slightly negative
+  there where the driver dries strongly.
 - `fast_ic` and `hres_ic` build native-grid stores only.

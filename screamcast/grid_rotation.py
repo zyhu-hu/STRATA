@@ -17,7 +17,7 @@
 A rotation ``R`` (3x3, applied to unit vectors) moves native grid point ``k`` at ``x_k``
 to ``R x_k``. The rotated grid keeps the native index order (faces, tiles and the flat
 ``ncol`` order are unchanged); only each point's true position moves. The one rotation
-used here puts the center of ``WINDOW_FACE`` on a chosen ``(LAT, LON)`` with north still
+used here puts the center of one cube face on a chosen ``(LAT, LON)`` with north still
 north there (``center_rotation``), so a window centered on that face is centered on the
 point and never meets a face edge.
 
@@ -35,8 +35,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
-
-from screamcast.window_topology import WINDOW_FACE
 
 POINTS_PER_CHUNK = 1 << 22
 ROTATION_ATTRS = ("rotation_center", "rotation_matrix")
@@ -126,11 +124,15 @@ class GridRotation:
 
     @classmethod
     def to_center(
-        cls, lat_deg: np.ndarray, lon_deg: np.ndarray, center: tuple[float, float]
+        cls,
+        lat_deg: np.ndarray,
+        lon_deg: np.ndarray,
+        center: tuple[float, float],
+        face: int,
     ) -> GridRotation:
-        """The rotation that puts the center of ``WINDOW_FACE`` of the native grid
+        """The rotation that puts the center of cube face ``face`` of the native grid
         (``lat_deg``, ``lon_deg``: flat ``ncol``, degrees) on ``center``."""
-        matrix = center_rotation(face_center(lat_deg, lon_deg, WINDOW_FACE), *center)
+        matrix = center_rotation(face_center(lat_deg, lon_deg, face), *center)
         return cls(center=center, matrix=matrix)
 
     @classmethod

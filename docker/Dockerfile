@@ -107,7 +107,7 @@ RUN python3 -m pip install --no-cache-dir --prefer-binary \
     imageio_ffmpeg \
     loguru \
     moviepy \
-    multiurl \
+    multiurl==0.3.10 \
     nest-asyncio \
     omegaconf \
     "pandas<3" \

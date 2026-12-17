@@ -48,6 +48,7 @@ from screamcast.initial_conditions.ic_store import (
     load_static_array,
 )
 from screamcast.initial_conditions.layout import NCOL
+from screamcast.window_topology import WINDOW_FACE
 
 
 @dataclass(frozen=True)
@@ -108,8 +109,8 @@ def nearest_values(
 ) -> dict[str, np.ndarray]:
     """Each flat float32 field at the targets, taken from the nearest source point on
     the sphere: earth2grid's k = 1 interpolator, the one ``ScreamcastModel.set_latlon``
-    regrids its static forcing with (there in float32, here in float64). Positions in
-    degrees."""
+    regrids its static forcing with (there in float32, here in float64, so the two can
+    pick neighbouring sources at a few targets in 10,000). Positions in degrees."""
     nearest = (
         KNNS2Interpolator(
             torch.from_numpy(np.ascontiguousarray(src_lon, np.float64)),
@@ -197,7 +198,9 @@ def rotated_grid(
     fields interpolated bilinearly from the ``nlat`` x ``nlon`` grid, statics from the
     nearest native point (``screamcast.grid_rotation``)."""
     statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
-    rotation = GridRotation.to_center(native_lat_deg, native_lon_deg, center)
+    rotation = GridRotation.to_center(
+        native_lat_deg, native_lon_deg, center, WINDOW_FACE
+    )
     log(f"--center={center[0]},{center[1]}: rotation matrix\n{rotation.matrix}")
     lat, lon, lat_deg, lon_deg = _load_rotated_latlon(latlon, rotation)
     statics.update(

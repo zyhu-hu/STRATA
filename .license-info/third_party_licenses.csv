@@ -45,6 +45,7 @@ docutils,0.22.4,BSD License; GNU General Public License (GPL); Public Domain,htt
 donfig,0.8.1.post1,MIT License,https://github.com/pytroll/donfig
 earth2grid,2025.11.1+torch211,Apache-2.0,https://github.com/NVlabs/earth2grid
 earth2studio,0.13.0,Apache-2.0,https://github.com/NVIDIA/earth2studio
+ecmwf-opendata,0.3.35,Apache-2.0,https://github.com/ecmwf/ecmwf-opendata
 einops,0.8.2,MIT License,https://github.com/arogozhnikov/einops
 executing,2.2.1,MIT License,https://github.com/alexmojaki/executing
 filelock,3.25.2,MIT,https://github.com/tox-dev/py-filelock
@@ -109,6 +110,7 @@ mpmath,1.3.0,BSD License,http://mpmath.org/
 msgpack,1.1.2,Apache-2.0,https://msgpack.org/
 msgspec,0.20.0,BSD-3-Clause,https://jcristharif.com/msgspec/
 multi-storage-client,0.45.1,Apache-2.0,https://github.com/NVIDIA/multi-storage-client
+multiurl,0.3.10,Apache-2.0,https://github.com/ecmwf/multiurl
 multidict,6.7.1,Apache License 2.0,https://github.com/aio-libs/multidict
 narwhals,2.18.1,MIT License,https://github.com/narwhals-dev/narwhals
 nest-asyncio,1.6.0,BSD License,https://github.com/erdewit/nest_asyncio

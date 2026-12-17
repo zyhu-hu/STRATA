@@ -22,7 +22,7 @@ dependencies = [
     # against (same archive docker/Dockerfile installs)
     "earth2grid @ https://github.com/NVlabs/earth2grid/archive/6e39b069f0558cd0eff0ec666ede5e125d79b4ff.tar.gz",
     "earth2studio>=0.13",
-    "ecmwf-opendata>=0.3",
+    "ecmwf-opendata>=0.3.34",
     "einops>=0.8",
     "scipy>=1.16",
     "cftime>=1.6.5",
