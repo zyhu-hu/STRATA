@@ -70,7 +70,10 @@ from scipy.signal.windows import kaiser_bessel_derived
 
 import data_catalog
 from screamcast.cubesphere_transforms import faces_to_unstructured
-from screamcast.dali_ext_src import unstructured_to_6faces
+from screamcast.dali_ext_src import (
+    open_consolidated_zarr_group,
+    unstructured_to_6faces,
+)
 from screamcast.distributed_halo import (
     DistributedTileKNNHaloPadding_AllGather,
     NormalizedHaloAdjoint,
@@ -95,7 +98,7 @@ from screamcast.regional_averages import (
 )
 from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import Replay
-from screamcast.rotation import GridRotation, rotated_scrip_lonlat
+from screamcast.rotation import GridRotation
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
@@ -785,6 +788,27 @@ def load_scrip_lonlat(path: str) -> dict:
         }
 
 
+def load_rotated_scrip_lonlat(path: str, rotation: GridRotation) -> dict:
+    """``load_scrip_lonlat`` on the grid turned by ``rotation``: the true positions of
+    the rotated points (rotated in float64, then float32)."""
+    with xr.open_dataset(path) as ds:
+        lat, lon = rotation.apply_stored(
+            np.asarray(ds["grid_center_lat"].values, dtype=np.float64),
+            np.asarray(ds["grid_center_lon"].values, dtype=np.float64),
+            radians=False,
+        )
+    return {"lon": lon.astype(np.float32), "lat": lat.astype(np.float32)}
+
+
+def parse_window_tiles(text: str) -> tuple[int, int]:
+    """``--window-tiles "N,M"`` -> ``(N, M)``: N rows (south to north) by M columns."""
+    parts = text.split(",")
+    if len(parts) != 2:
+        raise ValueError(f"--window-tiles needs N,M, got {text!r}")
+    n_rows, n_cols = (int(v) for v in parts)
+    return n_rows, n_cols
+
+
 Driver = tuple[float, object, np.datetime64, str]  # hours, data source, time, label
 
 
@@ -935,6 +959,7 @@ def main() -> None:
             )
 
     regional = args.window_tiles is not None
+    window_tiles = parse_window_tiles(args.window_tiles) if regional else None
     if regional:
         if correction != "none":
             raise ValueError("--window-tiles needs --correction none")
@@ -979,7 +1004,13 @@ def main() -> None:
 
     # the grid of the stores; the SCREAM_MAIN_ZARR_PATH initial condition is native
     ic_stores = [args.ic_store] if args.ic_store is not None else []
-    rotation = GridRotation.of_stores(ic_stores + list(args.driver_stores or []))
+    profile = os.getenv("SCREAM_ZARR_PROFILE", "")
+    rotation = GridRotation.shared_by(
+        {
+            path: open_consolidated_zarr_group(path, profile).attrs
+            for path in ic_stores + list(args.driver_stores or [])
+        }
+    )
     if rotation is not None and args.ic_store is None:
         raise ValueError(
             f"--driver-stores {args.driver_stores[0]} is on another grid than the "
@@ -1006,7 +1037,7 @@ def main() -> None:
     npg = 2
     if rotation is not None:
         # the true positions of the points of the stores' rotated grid
-        grid_tgt = rotated_scrip_lonlat(args.grid_tgt, rotation)
+        grid_tgt = load_rotated_scrip_lonlat(args.grid_tgt, rotation)
         logger.info("grid rotated to put face 3's center at %s", rotation.center)
     else:
         grid_tgt = load_scrip_lonlat(args.grid_tgt)
@@ -1033,7 +1064,7 @@ def main() -> None:
         halo_width=args.halo_width,
     )
     if regional:
-        topology = RegionalTileTopology.centered(args.window_tiles, **topology_args)
+        topology = RegionalTileTopology.centered(*window_tiles, **topology_args)
         logger.info(
             "REGIONAL window --window-tiles %s (face, rows, cols: %s): %d tiles, "
             "%d boundary tiles",

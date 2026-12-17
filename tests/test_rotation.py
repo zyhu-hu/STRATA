@@ -17,11 +17,10 @@ closed forms written here (unit vectors and local north from lat/lon); none of t
 reuses the module's own helpers.
 """
 
-import netCDF4
 import numpy as np
 import pytest
 
-from screamcast.rotation import GridRotation, center_rotation, rotated_scrip_lonlat
+from screamcast.rotation import GridRotation, center_rotation
 
 CENTERS = [(19.1417, -45.0), (-35.0, 150.0), (60.0, 179.5), (0.0, -90.0), (84.0, 10.0)]
 
@@ -62,24 +61,27 @@ def test_the_rotation_is_proper_and_puts_the_center_there_with_north_up(
 KIRK = (19.1417, -45.0)
 
 
-def test_the_rotated_scrip_grid_holds_the_true_positions(tmp_path):
+def test_points_stored_in_a_file_are_moved_and_keep_units_and_dtype():
     rng = np.random.default_rng(0)
     lat = np.degrees(np.arcsin(rng.uniform(-0.99, 0.99, 64)))
     lon = rng.uniform(0.5, 359.5, 64)
-    path = str(tmp_path / "scrip.nc")
-    with netCDF4.Dataset(path, "w") as ds:
-        ds.createDimension("grid_size", lat.size)
-        for name, values in (("grid_center_lat", lat), ("grid_center_lon", lon)):
-            var = ds.createVariable(name, "f8", ("grid_size",))
-            var[:] = values
-            var.units = "degrees"
     R = center_rotation(_xyz(0.0, -90.0), *KIRK)
-    # through the store attributes, as the runner reads the rotation
+    # through the store attributes, as a run reads the rotation
     rotation = GridRotation.from_attrs(GridRotation(center=KIRK, matrix=R).to_attrs())
-    got = rotated_scrip_lonlat(path, rotation)
-    assert got["lat"].dtype == np.float32
+    want = _xyz(lat, lon) @ R.T
+    got_lat, got_lon = rotation.apply_stored(
+        lat.astype(np.float32), lon.astype(np.float32), radians=False
+    )
+    assert got_lat.dtype == got_lon.dtype == np.float32
+    assert got_lon.min() >= 0.0  # the stored longitudes were not signed
+    np.testing.assert_allclose(  # float32 degrees: about 3e-5 deg at 360 E
+        _xyz(got_lat.astype(float), got_lon.astype(float)), want, atol=5e-6
+    )
+    signed = np.where(lon > 180.0, lon - 360.0, lon)  # the same points, from -180
+    rad_lat, rad_lon = rotation.apply_stored(
+        np.radians(lat), np.radians(signed), radians=True
+    )
+    assert rad_lon.min() < 0.0  # signed longitudes stay signed
     np.testing.assert_allclose(
-        _xyz(got["lat"].astype(float), got["lon"].astype(float)),
-        _xyz(lat, lon) @ R.T,
-        atol=1e-6,
+        _xyz(np.degrees(rad_lat), np.degrees(rad_lon)), want, atol=1e-12
     )

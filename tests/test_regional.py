@@ -33,7 +33,6 @@ from screamcast.regional_topology import (
     WINDOW_FACE,
     RegionalTileTopology,
     centered_window,
-    parse_window_tiles,
 )
 from tests.toy_cube import cube_latlon
 
@@ -95,7 +94,6 @@ def _tiles(field: torch.Tensor, tiles) -> torch.Tensor:
 
 
 def test_window_tiles_center_the_window_on_face_3():
-    assert parse_window_tiles("4,3") == (4, 3)
     assert centered_window(4, 4, 6) == (WINDOW_FACE, 1, 5, 1, 5)
     assert centered_window(2, 2, 6) == (WINDOW_FACE, 2, 4, 2, 4)  # exactly centered
     # odd counts on an even face: half a tile toward the lower index
@@ -104,16 +102,12 @@ def test_window_tiles_center_the_window_on_face_3():
     for n, m in ((5, 4), (4, 5), (0, 2), (2, 0), (15, 1)):
         with pytest.raises(ValueError, match="must\\s+fit"):
             centered_window(n, m, 6 if max(n, m) < 15 else 16)
-    with pytest.raises(ValueError, match="N,M"):
-        parse_window_tiles("4")
 
 
-def test_the_centered_topology_parses_window_tiles():
+def test_the_centered_topology_holds_the_centered_window():
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
-    topology = RegionalTileTopology.centered("3,1", **kw)
+    topology = RegionalTileTopology.centered(3, 1, **kw)
     assert topology.window == centered_window(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
-    with pytest.raises(ValueError, match="N,M"):
-        RegionalTileTopology.centered("4", **kw)
 
 
 class _StencilModel:

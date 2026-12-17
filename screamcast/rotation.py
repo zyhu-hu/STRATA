@@ -25,22 +25,17 @@ point and never meets a face edge.
 native grid, ``apply`` moves points. A store built on the rotated grid
 (``scripts/ace/build_stores.py --center``) holds the true positions in its
 ``lat``/``lon`` and records the rotation in its attributes (``GridRotation.to_attrs``);
-a store without them is on the native grid. A run reads the rotation of its stores with
-``GridRotation.of_stores`` and the true positions of the rotated SCRIP grid with
-``rotated_scrip_lonlat``.
+a store without them is on the native grid; ``GridRotation.shared_by`` gives the
+rotation of a run's stores from their attributes. Nothing here reads a file.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
-import xarray as xr
 
-from screamcast.dali_ext_src import open_consolidated_zarr_group
-from screamcast.initial_conditions.ic_store import load_latlon
 from screamcast.regional_topology import WINDOW_FACE
 
 POINTS_PER_CHUNK = 1 << 22
@@ -110,15 +105,6 @@ def center_rotation(center_xyz: np.ndarray, lat0: float, lon0: float) -> np.ndar
     return matrix
 
 
-def parse_center(text: str) -> tuple[float, float]:
-    """``"LAT,LON"`` (degrees) -> ``(lat, lon)``."""
-    parts = text.split(",")
-    if len(parts) != 2:
-        raise ValueError(f"need LAT,LON, got {text!r}")
-    lat0, lon0 = (float(v) for v in parts)
-    return lat0, lon0
-
-
 def _stored_rotation(attrs: Mapping) -> dict:
     """The rotation attributes of a store as lists (``GridRotation.to_attrs``); ``{}``
     for a store on the native grid."""
@@ -159,23 +145,17 @@ class GridRotation:
         return cls(center=(lat0, lon0), matrix=matrix)
 
     @classmethod
-    def of_stores(cls, paths: list[str]) -> GridRotation | None:
-        """The rotation shared by the stores at ``paths``, opened with the
-        ``SCREAM_ZARR_PROFILE`` storage profile; None for native-grid stores (and for no
-        store). Stores on different grids are refused."""
-        profile = os.getenv("SCREAM_ZARR_PROFILE", "")
-
-        def of(path: str) -> dict:
-            return _stored_rotation(open_consolidated_zarr_group(path, profile).attrs)
-
-        if not paths:
+    def shared_by(cls, stores: Mapping[str, Mapping]) -> GridRotation | None:
+        """The rotation shared by ``stores``, given as ``{path: attributes}``; None for
+        native-grid stores (and for no store). Stores on different grids are refused."""
+        found = {path: _stored_rotation(attrs) for path, attrs in stores.items()}
+        if not found:
             return None
-        rotation = of(paths[0])
-        for path in paths[1:]:
-            other = of(path)
+        first, rotation = next(iter(found.items()))
+        for path, other in found.items():
             if other != rotation:
                 raise ValueError(
-                    f"{path} is on another grid than {paths[0]} (rotation "
+                    f"{path} is on another grid than {first} (rotation "
                     f"{other or 'none'} and {rotation or 'none'}): build every store "
                     "with the same --center"
                 )
@@ -201,46 +181,16 @@ class GridRotation:
             lat_out[s], lon_out[s] = xyz_to_latlon(xyz, signed_lon)
         return lat_out, lon_out
 
-
-def _rotate_stored(
-    lat: np.ndarray, lon: np.ndarray, radians: bool, rotation: GridRotation
-) -> tuple[np.ndarray, np.ndarray]:
-    """Rotate lat/lon as a file stores them, keeping their units, dtype and lon range
-    (signed if any stored longitude is negative)."""
-    lat_deg = np.asarray(lat, np.float64)
-    lon_deg = np.asarray(lon, np.float64)
-    if radians:
-        lat_deg, lon_deg = np.degrees(lat_deg), np.degrees(lon_deg)
-    lat_new, lon_new = rotation.apply(lat_deg, lon_deg, bool(lon_deg.min() < 0))
-    if radians:
-        lat_new, lon_new = np.radians(lat_new), np.radians(lon_new)
-    return lat_new.astype(lat.dtype), lon_new.astype(lon.dtype)
-
-
-def load_rotated_latlon(
-    path: str, rotation: GridRotation
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """``ic_store.load_latlon`` of the grid turned by ``rotation``: the rotated lat/lon
-    as the file stores them (units and dtype), then in degrees."""
-    with xr.open_dataset(path) as ds:
-        radians = str(ds["lat"].attrs.get("units", "")).lower().startswith("rad")
-    lat, lon, _, _ = load_latlon(path)
-    lat, lon = _rotate_stored(lat, lon, radians, rotation)
-    lat_deg, lon_deg = lat.astype(np.float64), lon.astype(np.float64)
-    if radians:
-        lat_deg, lon_deg = np.degrees(lat_deg), np.degrees(lon_deg)
-    return lat, lon, lat_deg, lon_deg
-
-
-def rotated_scrip_lonlat(path: str, rotation: GridRotation) -> dict:
-    """``grid_center_lon``/``lat`` of a SCRIP file on the grid turned by ``rotation``:
-    the true positions of the rotated points (degrees, rotated in float64, then
-    float32)."""
-    with xr.open_dataset(path) as ds:
-        lat, lon = _rotate_stored(
-            np.asarray(ds["grid_center_lat"].values, dtype=np.float64),
-            np.asarray(ds["grid_center_lon"].values, dtype=np.float64),
-            False,
-            rotation,
-        )
-    return {"lon": lon.astype(np.float32), "lat": lat.astype(np.float32)}
+    def apply_stored(
+        self, lat: np.ndarray, lon: np.ndarray, radians: bool
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``apply`` to lat/lon as a file stores them, keeping their units (``radians``
+        or degrees), dtype and lon range (signed if any stored longitude is negative)."""
+        lat_deg = np.asarray(lat, np.float64)
+        lon_deg = np.asarray(lon, np.float64)
+        if radians:
+            lat_deg, lon_deg = np.degrees(lat_deg), np.degrees(lon_deg)
+        lat_new, lon_new = self.apply(lat_deg, lon_deg, bool(lon_deg.min() < 0))
+        if radians:
+            lat_new, lon_new = np.radians(lat_new), np.radians(lon_new)
+        return lat_new.astype(lat.dtype), lon_new.astype(lon.dtype)

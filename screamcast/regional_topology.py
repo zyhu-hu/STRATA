@@ -39,15 +39,6 @@ WINDOW_FACE = 3
 Window = tuple[int, int, int, int, int]  # (face, i0, i1, j0, j1), tiles, half-open
 
 
-def parse_window_tiles(text: str) -> tuple[int, int]:
-    """``"N,M"`` -> ``(N, M)``: N rows (south to north) by M columns of tiles."""
-    parts = text.split(",")
-    if len(parts) != 2:
-        raise ValueError(f"--window-tiles needs N,M, got {text!r}")
-    n_rows, n_cols = (int(v) for v in parts)
-    return n_rows, n_cols
-
-
 def centered_window(n_rows: int, n_cols: int, tiles_per_dim: int) -> Window:
     """The ``n_rows x n_cols``-tile window around the center of ``WINDOW_FACE``: first
     row ``(tiles_per_dim - n_rows) // 2``, first column likewise. With an odd count on
@@ -94,13 +85,12 @@ class RegionalTileTopology(TileTopology):
         super().__post_init__()
 
     @classmethod
-    def centered(cls, tiles: str, **kwargs) -> RegionalTileTopology:
-        """The topology of the ``"N,M"``-tile window (``--window-tiles``) centered on
+    def centered(cls, n_rows: int, n_cols: int, **kwargs) -> RegionalTileTopology:
+        """The topology of the ``n_rows x n_cols``-tile window centered on
         ``WINDOW_FACE`` (``centered_window``); ``kwargs`` are the ``TileTopology``
         arguments."""
         tiles_per_dim = kwargs["face_size"] // kwargs["tile_size"]
-        window = centered_window(*parse_window_tiles(tiles), tiles_per_dim)
-        return cls(**kwargs, window=window)
+        return cls(**kwargs, window=centered_window(n_rows, n_cols, tiles_per_dim))
 
     @property
     def total_tiles(self) -> int:

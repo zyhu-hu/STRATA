@@ -19,10 +19,10 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from screamcast.initial_conditions import hres_opendata as od
+from screamcast.initial_conditions import hres_opendata
 
-LAT = np.linspace(90.0, -90.0, od.NLAT)
-LON = np.arange(od.NLON) * 0.25
+LAT = np.linspace(90.0, -90.0, hres_opendata.NLAT)
+LON = np.arange(hres_opendata.NLON) * 0.25
 
 
 def _array(values: dict[str, float], lat=LAT) -> xr.DataArray:
@@ -38,7 +38,7 @@ def _array(values: dict[str, float], lat=LAT) -> xr.DataArray:
 
 
 def test_ifs_variables_are_the_levels_then_the_surface():
-    names = od.ifs_variables()
+    names = hres_opendata.ifs_variables()
     assert names[:3] == ["t50", "t100", "t150"] and names[-2:] == ["sp", "t2m"]
     assert len(names) == 6 * 13 + 2
 
@@ -53,7 +53,7 @@ def test_levels_come_out_in_increasing_pressure():
         for p in "zwvuqt"
         for lev in levels[::-1]
     }
-    state = od.ifs_state(_array(values))
+    state = hres_opendata.ifs_state(_array(values))
     for k, key in enumerate(("T_mid", "qv", "U", "V", "omega")):
         assert state.atm[key].dtype == np.float32
         np.testing.assert_array_equal(
@@ -64,14 +64,16 @@ def test_levels_come_out_in_increasing_pressure():
 
 def test_phis_at_a_pressure_level_is_that_level_height_times_g0():
     """With sp exactly 850 hPa, phis is ECMWF's 850 hPa geopotential, gh * G0."""
-    gh = {lev: 16000.0 - 15.0 * lev for lev in od.PLEV_HPA}
-    values = {f"z{lev}": gh[lev] * 9.81 for lev in od.PLEV_HPA}  # earth2studio's z
-    values |= {f"{p}{lev}": 280.0 for p in "tquvw" for lev in od.PLEV_HPA}
-    state = od.ifs_state(_array(values | {"sp": 85000.0, "t2m": 290.0}))
+    gh = {lev: 16000.0 - 15.0 * lev for lev in hres_opendata.PLEV_HPA}
+    values = {
+        f"z{lev}": gh[lev] * 9.81 for lev in hres_opendata.PLEV_HPA
+    }  # earth2studio's z
+    values |= {f"{p}{lev}": 280.0 for p in "tquvw" for lev in hres_opendata.PLEV_HPA}
+    state = hres_opendata.ifs_state(_array(values | {"sp": 85000.0, "t2m": 290.0}))
     np.testing.assert_allclose(state.sfc["phis"], gh[850] * 9.80665, rtol=1e-6)
 
 
 def test_south_to_north_latitude_is_refused():
-    values = {name: 1.0 for name in od.ifs_variables()}
+    values = {name: 1.0 for name in hres_opendata.ifs_variables()}
     with pytest.raises(ValueError, match="not 90 N 0 E"):
-        od.ifs_state(_array(values, lat=LAT[::-1]))
+        hres_opendata.ifs_state(_array(values, lat=LAT[::-1]))

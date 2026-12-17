@@ -28,6 +28,7 @@ from functools import partial
 
 import numpy as np
 import torch
+import xarray as xr
 import zarr
 from earth2grid import KNNS2Interpolator
 from earth2grid.latlon import equiangular_lat_lon_grid
@@ -46,7 +47,7 @@ from screamcast.initial_conditions.ic_store import (
     load_static_array,
 )
 from screamcast.initial_conditions.layout import NCOL
-from screamcast.rotation import GridRotation, load_rotated_latlon
+from screamcast.rotation import GridRotation
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,21 @@ def _native_statics(
     return statics, lat_deg, lon_deg
 
 
+def _load_rotated_latlon(
+    path: str, rotation: GridRotation
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``ic_store.load_latlon`` of the grid turned by ``rotation``: the rotated lat/lon
+    as the file stores them (units and dtype), then in degrees."""
+    with xr.open_dataset(path) as ds:
+        radians = str(ds["lat"].attrs.get("units", "")).lower().startswith("rad")
+    lat, lon, _, _ = load_latlon(path)
+    lat, lon = rotation.apply_stored(lat, lon, radians)
+    lat_deg, lon_deg = lat.astype(np.float64), lon.astype(np.float64)
+    if radians:
+        lat_deg, lon_deg = np.degrees(lat_deg), np.degrees(lon_deg)
+    return lat, lon, lat_deg, lon_deg
+
+
 def native_grid(
     map_path: str,
     *,
@@ -183,7 +199,7 @@ def rotated_grid(
     statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
     rotation = GridRotation.to_center(native_lat_deg, native_lon_deg, center)
     log(f"--center={center[0]},{center[1]}: rotation matrix\n{rotation.matrix}")
-    lat, lon, lat_deg, lon_deg = load_rotated_latlon(latlon, rotation)
+    lat, lon, lat_deg, lon_deg = _load_rotated_latlon(latlon, rotation)
     statics.update(
         nearest_values(
             native_lat_deg,

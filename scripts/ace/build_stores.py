@@ -94,10 +94,18 @@ from screamcast.initial_conditions.target_grid import (
     rotated_grid,
     write_store,
 )
-from screamcast.rotation import parse_center
 
 NLAT, NLON = 721, 1440  # the 0.25 deg grid of every source
 SOURCES = ("hres-forecast", "hres-forecast-wb2", "hres-analysis", "era5")
+
+
+def parse_center(text: str) -> tuple[float, float]:
+    """``"LAT,LON"`` (degrees) -> ``(lat, lon)``."""
+    parts = text.split(",")
+    if len(parts) != 2:
+        raise ValueError(f"need LAT,LON, got {text!r}")
+    lat0, lon0 = (float(v) for v in parts)
+    return lat0, lon0
 
 
 def parse_args() -> argparse.Namespace:
