@@ -621,14 +621,15 @@ def run_scream(
     F=None,
     write_step=None,
     sht_highpass=None,
-    before_step=None,
+    boundary=None,
     start_step=0,
     return_coords=False,
     tag="",
 ):
     """Run ``n_steps`` steps numbered ``start_step, start_step + 1, ...`` (the numbers
-    ``before_step`` and ``write_step`` see). ``F`` is added after every step. Returns the
-    final state, and its coords with ``return_coords``."""
+    ``write_step`` sees). ``F`` is added after every step. A regional run's
+    ``boundary`` (``DriverBoundary``) is set to the time of each step before it.
+    Returns the final state, and its coords with ``return_coords``."""
     t_run0 = time.perf_counter()
     logger.info(
         "run_scream start n_steps=%d F=%s", n_steps, "yes" if F is not None else "no"
@@ -642,11 +643,12 @@ def run_scream(
     out_var_idx = {v: i for i, v in enumerate(out_vars_template)}
     from_out_in = [i for i, v in enumerate(in_vars) if v in out_var_idx]
     from_out_out = [out_var_idx[in_vars[i]] for i in from_out_in]
+    dt_hours = float(model.dt / np.timedelta64(1, "h"))
 
     with torch.inference_mode():
         for step_index in range(start_step, start_step + n_steps):
-            if before_step is not None:
-                before_step(step_index)
+            if boundary is not None:
+                boundary.set_time(step_index * dt_hours)
             logger.debug("step %d/%d starting pad", step_index + 1, n_steps)
             x_with_halo = pad(x_tensor)
             logger.debug("step %d/%d pad done", step_index + 1, n_steps)
@@ -1465,7 +1467,7 @@ def main() -> None:
                 logger.info("replay driver +%g h loaded", hours)
 
     logger.info("opening initial condition")
-    before_step = None
+    boundary = None
     if isinstance(topology, RegionalTileTopology):
         full_faces = load_full_face_scream_state(
             t0,
@@ -1494,10 +1496,6 @@ def main() -> None:
         )
         del ic_box
         halo_exchange.boundary_source = boundary
-
-        def before_step(step_index: int) -> None:
-            boundary.time_h = step_index * dt_hours
-
     else:
         x0, coords = fetch_local_tiles(
             ds,
@@ -1733,7 +1731,7 @@ def main() -> None:
             F=f_nudge,
             write_step=write_step,
             sht_highpass=sht_highpass,
-            before_step=before_step,
+            boundary=boundary,
         )
     else:
 
@@ -1747,7 +1745,7 @@ def main() -> None:
             omega_filter_strength=args.omega_filter_strength,
             omega_filter_coarsen=coarsen,
             sht_highpass=sht_highpass,
-            before_step=before_step,
+            boundary=boundary,
         )
 
         def increment(state, hour):

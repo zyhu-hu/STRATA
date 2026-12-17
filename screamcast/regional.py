@@ -59,9 +59,10 @@ class DriverBoundary:
     the window and its boundary tiles (``RegionalTileTopology.outer_box``), in the model's input
     channel order. ``driver0`` is the driver at the initial time; ``add(h, box)`` adds
     the driver ``h`` hours later. ``smooth_px`` is the ``n`` of ``smooth``
-    (``--boundary-smooth-px``). ``time_h`` (set by the caller before each step)
-    selects the linear-in-time blend of the two driver states around it. Calls
-    need every channel at once (``--halo-channel-chunk 0``).
+    (``--boundary-smooth-px``). ``set_time(hours)``, called by the run loop before
+    each step, selects the linear-in-time blend of the two driver states around it;
+    a boundary whose time was never set refuses to be called. Calls need every
+    channel at once (``--halo-channel-chunk 0``).
     """
 
     def __init__(
@@ -92,7 +93,7 @@ class DriverBoundary:
         )
         self._base = self._smooth_boundary(driver0)
         self.add(0.0, driver0)
-        self.time_h = 0.0
+        self._time: float | None = None
 
     def _smooth_boundary(self, box: torch.Tensor) -> torch.Tensor:
         """``smooth`` of the box on the boundary tiles, ``(C, n_boundary, ts, ts)``, a few
@@ -123,12 +124,20 @@ class DriverBoundary:
         self.by_hour[h] = values.to(self.device)
         self.hours = sorted(self.by_hour)
 
-    def boundary_at(self, t: float) -> torch.Tensor:
-        """The boundary tiles at ``t`` hours, linear in time between driver states."""
+    def _check_time(self, t: float) -> None:
         if not self.hours[0] <= t <= self.hours[-1]:
             raise ValueError(
                 f"no boundary driver around +{t:.2f} h (drivers at {self.hours} h)"
             )
+
+    def set_time(self, hours: float) -> None:
+        """Set the time, in hours after the initial time, of the following calls."""
+        self._check_time(hours)
+        self._time = hours
+
+    def boundary_at(self, t: float) -> torch.Tensor:
+        """The boundary tiles at ``t`` hours, linear in time between driver states."""
+        self._check_time(t)
         lo = max(h for h in self.hours if h <= t)
         hi = min(h for h in self.hours if h >= t)
         if hi == lo:
@@ -137,7 +146,11 @@ class DriverBoundary:
         return (1.0 - a) * self.by_hour[lo] + a * self.by_hour[hi]
 
     def __call__(self, gathered: torch.Tensor) -> torch.Tensor:
-        values = self.boundary_at(self.time_h)
+        if self._time is None:
+            raise ValueError(
+                "the driver boundary has no time: call set_time before each step"
+            )
+        values = self.boundary_at(self._time)
         lead = gathered.shape[:-3]
         if lead[-1] != values.shape[0]:
             raise ValueError(

@@ -177,6 +177,18 @@ def test_driver_boundary_blends_the_bracketing_drivers(size):
         boundary.boundary_at(12.5)
 
 
+def test_a_boundary_without_a_time_refuses_to_be_called():
+    """The run loop sets the time before each step; a boundary it never set refuses
+    to supply halo values instead of giving those of the initial time."""
+    ic = _field(seed=1)
+    topo, boundary = _driver_boundary((4, 4), ic, {0.0: ic}, smooth_px=1)
+    gathered = torch.zeros(1, 2, len(topo.boundary_tiles), TILE, TILE)
+    with pytest.raises(ValueError, match="set_time"):
+        boundary(gathered)
+    boundary.set_time(0.0)
+    assert boundary(gathered).shape == gathered.shape
+
+
 def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
     """Drivers taken from the global run itself, unsmoothed: the driver boundary is the
     global state, so the window evolves exactly as the global run does."""
@@ -206,6 +218,6 @@ def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
     index = [g_topo.global_tiles.index(t) for t in r_topo.global_tiles]
     x = states[0][:, :, index]
     for h in range(3):
-        boundary.time_h = float(h)
+        boundary.set_time(float(h))
         x = r_topo.crop(model(r_halo(x)))
         torch.testing.assert_close(x, states[h + 1][:, :, index], rtol=0, atol=1e-5)
