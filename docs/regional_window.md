@@ -95,9 +95,10 @@ since the start:
 - `D` is a sequence of states on the run's grid at known valid times, given as
   one-frame stores (`--driver-stores`). Between two driver times the boundary is linear
   in time.
-- `smooth` is a block mean over `--boundary-block` x `--boundary-block` cells (default 8,
-  about 40 km), upsampled back bilinearly, over the rectangle of the window and its
-  boundary tiles. Only the driver's large-scale evolution enters the boundary.
+- `smooth` is a mean over blocks of `--boundary-smooth-px` x `--boundary-smooth-px`
+  pixels (default 8, about 40 km), upsampled back bilinearly, over the rectangle of the
+  window and its boundary tiles. Only the driver's evolution at larger scales enters the
+  boundary; 1 does not smooth.
 - At `t0` the boundary tiles hold the initial state, so the window starts without a
   jump at its edge. Fine structure locked to the terrain (surface pressure over
   mountains, 2 m temperature) is kept from the initial state; the driver's own version

@@ -325,13 +325,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--boundary-block",
+        "--boundary-smooth-px",
         type=int,
         default=8,
         help=(
-            "Block size (px) of the driver smoothing: block means, then bilinear "
-            "upsampling, so only the driver's large-scale change enters the boundary tiles. "
-            "1 uses the driver at full resolution."
+            "Smoothing scale of the driver in the boundary tiles, in pixels (8 is "
+            "about 40 km): means over N x N blocks, then bilinear upsampling, so only "
+            "the driver's change at larger scales enters the boundary tiles. 1 does "
+            "not smooth."
         ),
     )
     parser.add_argument(
@@ -933,7 +934,7 @@ def build_anchored_boundary(
         topology=topology,
         ic_box=ic_box,
         driver0=driver0,
-        block=args.boundary_block,
+        block=args.boundary_smooth_px,
         device=device,
     )
     del driver0
@@ -996,8 +997,8 @@ def main() -> None:
             raise ValueError("--region-tiles needs --correction none")
         if args.pressure_levels is not None:
             raise ValueError("--pressure-levels does not support --region-tiles yet")
-        if args.boundary_block < 1:
-            raise ValueError("--boundary-block must be >= 1")
+        if args.boundary_smooth_px < 1:
+            raise ValueError("--boundary-smooth-px must be >= 1")
         if not args.driver_stores and args.ic_store is not None:
             raise ValueError(
                 "--region-tiles with --ic-store needs --driver-stores "
@@ -1265,7 +1266,7 @@ def main() -> None:
         "replay_ell_half": args.replay_ell_half if args.replay else None,
         "replay_vars": args.replay_vars if args.replay else None,
         "replay_level_ramp": args.replay_level_ramp,
-        "boundary_block": args.boundary_block if regional else None,
+        "boundary_smooth_px": args.boundary_smooth_px if regional else None,
     }
     # Build output variable grouping and output store before rollout so we can
     # write each step as it is produced.
