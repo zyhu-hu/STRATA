@@ -208,12 +208,13 @@ class Replay(torch.nn.Module):
     without one is refused), and ``run`` executes it. ``lat_face``, ``lon_face``
     (degrees) and ``area_face`` (steradians) are the ``(6, n, n)`` grid. Driver states
     are added with ``add_target`` as this rank's interior tiles; ``increment`` returns
-    the forcing added after each step of the window centred on an analysis. With ``omega_lmax > 0`` (the run's omega high-pass)
-    the omega increment keeps no degree the high-pass removes. A regional run divides
-    the low-passed increment by the low-passed window indicator, computed once at the
-    first analysis. ``level_ramp`` (PFULL, PZERO in hPa) scales the increment of each 3D
-    channel by its level's ``level_ramp_weights`` from ``hyam`` and ``hybm`` (kept as
-    ``level_weights``, None without a ramp); surface channels are not scaled.
+    the forcing added after each step of the window centred on an analysis. With
+    ``omega_lmax > 0`` (the run's omega high-pass) the omega increment keeps no degree
+    the high-pass removes. A regional run divides the low-passed increment by the
+    low-passed window indicator, computed once at the first analysis. ``level_ramp``
+    (PFULL, PZERO in hPa) scales the increment of each 3D channel by its level's
+    ``level_ramp_weights`` from ``hyam`` and ``hybm`` (kept as ``level_weights``, None
+    without a ramp); surface channels are not scaled.
     """
 
     # replayed by default (the runner's --replay-vars)
