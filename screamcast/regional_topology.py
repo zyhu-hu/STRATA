@@ -114,6 +114,11 @@ class RegionalTileTopology(TileTopology):
         return [(face, i, j) for i in range(i0, i1) for j in range(j0, j1)]
 
     @property
+    def full_cube_tiles(self) -> list[Tile]:
+        """Every tile of the cube, in ``TileTopology``'s order."""
+        return super().global_tiles
+
+    @property
     def boundary_tiles(self) -> list[Tile]:
         """The one-tile frame around the window, row-major."""
         face, i0, i1, j0, j1 = self.window

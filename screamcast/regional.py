@@ -16,9 +16,10 @@
 
 A regional run predicts only the tiles of a ``RegionalTileTopology``: a rectangle of
 tiles inside one cube face. The halo of the tiles at the window edge reads the
-*boundary tiles*, the one-tile frame around the window on the same face. Their values
-come from ``DriverBoundary``: the initial state plus the change of a driver since the
-start, ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of
+*boundary tiles*, the one-tile frame around the window on the same face
+(``RegionalHaloPadding``). Their values come from ``DriverBoundary``: the initial state
+plus the change of a driver since the start,
+``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of
 states on the SCREAM grid at known valid times (for example ECMWF HRES forecasts built
 with ``scripts/ace/build_stores.py``); ``smooth`` is an ``n x n`` block
 mean followed by bilinear upsampling over the window and its boundary tiles, so only
@@ -30,10 +31,91 @@ kept. Inside the window STRATA runs freely.
 
 from __future__ import annotations
 
+from typing import Callable, TypeAlias
+
 import torch
 import torch.nn.functional as F
 
+from screamcast.distributed_halo import DistributedTileKNNHaloPadding_AllGather, Tile
 from screamcast.regional_topology import RegionalTileTopology
+
+BoundarySource: TypeAlias = Callable[[torch.Tensor], torch.Tensor]
+
+
+class RegionalHaloPadding(DistributedTileKNNHaloPadding_AllGather):
+    """The halo exchange of a ``RegionalTileTopology``.
+
+    Its sources are the window's tiles followed by the boundary tiles. The boundary
+    values come from ``boundary_source``, called with the all-gathered window tiles
+    ``(..., n_window, ts, ts)`` and returning ``(..., n_boundary, ts, ts)``; it must be
+    set before the first call. The KNN operator is built over every tile of the cube
+    and its source indices are then remapped onto these sources, so the halo is the
+    full-cube halo bit for bit (a KD-tree over fewer sources could break distance ties
+    differently).
+
+    ``NormalizedHaloAdjoint`` drops what the transpose returns to the boundary tiles,
+    which are not predicted, and builds its weights the same way: points next to the
+    boundary tiles are normalized by the weights of the window's tiles alone, and a
+    constant field still round-trips.
+    """
+
+    boundary_source: BoundarySource | None = None
+
+    @property
+    def n_src(self) -> int:
+        t = self.topology
+        return (t.total_tiles + len(t.boundary_tiles)) * t.tile_size**2
+
+    @staticmethod
+    def source_tiles(topology: RegionalTileTopology) -> list[Tile]:
+        return topology.full_cube_tiles
+
+    @classmethod
+    def from_padded_face_grid(
+        cls, *, topology: RegionalTileTopology, **kwargs
+    ) -> RegionalHaloPadding:
+        halo = super().from_padded_face_grid(topology=topology, **kwargs)
+        index = halo.regrid.index
+        index.copy_(_remap_to_sources(index.cpu(), topology).to(index.device))
+        return halo
+
+    def extend_sources(self, gathered: torch.Tensor) -> torch.Tensor:
+        if self.boundary_source is None:
+            raise ValueError("a regional halo exchange needs a boundary_source")
+        values = self.boundary_source(gathered)
+        *lead, _, nx, ny = gathered.shape
+        expected = (*lead, len(self.topology.boundary_tiles), nx, ny)
+        if values.shape != expected:
+            raise ValueError(
+                f"boundary_source returned {tuple(values.shape)}, expected {expected}"
+            )
+        return torch.cat([gathered, values.to(gathered.dtype)], dim=-3)
+
+
+def _remap_to_sources(
+    index: torch.Tensor, topology: RegionalTileTopology
+) -> torch.Tensor:
+    """Map full-cube KNN source indices onto the sources of ``RegionalHaloPadding``
+    (the window's tiles, then the boundary tiles).
+
+    Raises if a halo target of a window tile reads a source outside those tiles,
+    i.e. if the boundary tiles are too thin for the halo.
+    """
+    npix = topology.tile_size**2
+    slot = {
+        tile: k
+        for k, tile in enumerate(topology.global_tiles + topology.boundary_tiles)
+    }
+    lookup = torch.tensor(
+        [slot.get(tile, -1) for tile in topology.full_cube_tiles], dtype=torch.long
+    )
+    tile_slot = lookup[index // npix]
+    if (tile_slot < 0).any():
+        raise ValueError(
+            f"{int((tile_slot < 0).sum())} halo sources lie outside the window's "
+            "tiles and their boundary tiles"
+        )
+    return tile_slot * npix + index % npix
 
 
 def smooth(box: torch.Tensor, n: int) -> torch.Tensor:

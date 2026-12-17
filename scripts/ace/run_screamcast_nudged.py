@@ -87,7 +87,7 @@ from screamcast.horizontal_regridding import (
     UnstructuredToLatLonRegridder,
 )
 from screamcast.omega_filter import low_pass
-from screamcast.regional import DriverBoundary
+from screamcast.regional import DriverBoundary, RegionalHaloPadding
 from screamcast.regional_averages import (
     RegionalAverager,
     load_grid_area_face,
@@ -1047,7 +1047,10 @@ def main() -> None:
     my_tiles = topology.local_tiles
     tile_size = topology.tile_size
 
-    halo_exchange = DistributedTileKNNHaloPadding_AllGather.from_padded_face_grid(
+    halo_class = (
+        RegionalHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
+    )
+    halo_exchange = halo_class.from_padded_face_grid(
         topology=topology,
         lon=lon,
         lat=lat,

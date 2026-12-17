@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from typing import Callable, TypeAlias
+from typing import TypeAlias
 
 import numpy as np
 import torch
@@ -57,11 +57,7 @@ Tile: TypeAlias = tuple[int, int, int]
 
 @dataclass(frozen=True)
 class TileTopology:
-    """Describe the distributed cubed-sphere tile decomposition.
-
-    ``global_tiles`` are the tiles a run predicts, spread over the ranks: here every
-    tile of the cube. ``boundary_tiles`` are tiles that are not predicted but supply halo
-    sources: none here. A subclass may predict fewer tiles and add boundary tiles."""
+    """Describe the distributed cubed-sphere tile decomposition."""
 
     world_size: int
     rank: int
@@ -99,11 +95,6 @@ class TileTopology:
 
     @property
     def global_tiles(self) -> list[Tile]:
-        """Predicted tiles in rank order."""
-        return self.full_cube_tiles
-
-    @property
-    def full_cube_tiles(self) -> list[Tile]:
         return list(
             itertools.product(
                 range(self.n_faces),
@@ -111,11 +102,6 @@ class TileTopology:
                 range(self.tiles_per_dim),
             )
         )
-
-    @property
-    def boundary_tiles(self) -> list[Tile]:
-        """Tiles beyond the predicted ones that supply halo sources: none."""
-        return []
 
     @property
     def local_tiles(self) -> list[Tile]:
@@ -220,17 +206,11 @@ class TileTopology:
         return out
 
 
-BoundarySource: TypeAlias = Callable[[torch.Tensor], torch.Tensor]
-
-
 class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
     """Materialize halo-padded local tiles from distributed interior tiles.
 
-    The source points are the interiors of ``topology.global_tiles`` followed by
-    those of ``topology.boundary_tiles``. When there are boundary tiles, their values come
-    from ``boundary_source``, called with the all-gathered predicted tiles ``(...,
-    n_predicted, ts, ts)`` and returning ``(..., n_boundary, ts, ts)``; it must be set
-    before the first call.
+    A subclass may read source points beyond the predicted tiles: ``source_tiles``,
+    ``extend_sources`` and ``n_src``.
     """
 
     def __init__(
@@ -244,15 +224,22 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
         super().__init__()
         self.topology = topology
         self.regrid = regrid
-        self.boundary_source: BoundarySource | None = None
         self.register_buffer("lat_deg", lat_deg, persistent=False)
         self.register_buffer("lon_deg", lon_deg, persistent=False)
 
     @property
     def n_src(self) -> int:
-        """Number of source points: the predicted tiles, then the boundary tiles."""
-        t = self.topology
-        return (t.total_tiles + len(t.boundary_tiles)) * t.tile_size**2
+        """Number of source points ``regrid`` reads."""
+        return self.topology.total_tiles * self.topology.tile_size**2
+
+    @staticmethod
+    def source_tiles(topology: TileTopology) -> list[Tile]:
+        """The tiles whose interiors the KNN operator is built over."""
+        return topology.global_tiles
+
+    def extend_sources(self, gathered: torch.Tensor) -> torch.Tensor:
+        """The all-gathered tiles ``(..., n_tiles, ts, ts)`` with any further sources."""
+        return gathered
 
     @classmethod
     def from_padded_face_grid(
@@ -292,11 +279,6 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
             ]
         )
 
-        # The operator is built over every tile of the cube and, when the sources
-        # are fewer (predicted + boundary tiles), its source indices are remapped onto
-        # them, so the halo is the full-cube halo bit for bit (a KD-tree over a
-        # smaller source set could break distance ties differently).
-        src_tiles = topology.full_cube_tiles
         src_lon = torch.cat(
             [
                 _select_tile_interior(
@@ -305,7 +287,7 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
                     tile_size=topology.tile_size,
                     pad_width_data=pad_width_data,
                 ).flatten()
-                for tile in src_tiles
+                for tile in cls.source_tiles(topology)
             ]
         )
         src_lat = torch.cat(
@@ -316,21 +298,22 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
                     tile_size=topology.tile_size,
                     pad_width_data=pad_width_data,
                 ).flatten()
-                for tile in src_tiles
+                for tile in cls.source_tiles(topology)
             ]
         )
 
-        regrid = KNNS2Interpolator(
-            src_lon,
-            src_lat,
-            local_lon.flatten(),
-            local_lat.flatten(),
-            k=k,
-            eps=eps,
-        ).float()
-        if topology.global_tiles + topology.boundary_tiles != src_tiles:
-            regrid.index.copy_(_remap_to_sources(regrid.index, topology))
-        regrid = regrid.to(device)
+        regrid = (
+            KNNS2Interpolator(
+                src_lon,
+                src_lat,
+                local_lon.flatten(),
+                local_lat.flatten(),
+                k=k,
+                eps=eps,
+            )
+            .float()
+            .to(device)
+        )
         return cls(
             topology=topology,
             regrid=regrid,
@@ -352,20 +335,7 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
 
         tensor_list = [torch.zeros_like(x) for _ in range(self.topology.world_size)]
         torch.distributed.all_gather(tensor_list, x.contiguous())
-        gathered = torch.cat(tensor_list, dim=-3)
-        if self.topology.boundary_tiles:
-            if self.boundary_source is None:
-                raise ValueError(
-                    "a topology with boundary tiles needs a boundary_source"
-                )
-            values = self.boundary_source(gathered)
-            n_boundary = len(self.topology.boundary_tiles)
-            if values.shape != (*shape, n_boundary, nx, ny):
-                raise ValueError(
-                    f"boundary_source returned {tuple(values.shape)}, expected "
-                    f"{(*shape, n_boundary, nx, ny)}"
-                )
-            gathered = torch.cat([gathered, values.to(gathered.dtype)], dim=-3)
+        gathered = self.extend_sources(torch.cat(tensor_list, dim=-3))
         gathered = gathered.reshape(*shape, -1)
         y = self.regrid(gathered)
         return y.reshape(
@@ -440,11 +410,6 @@ class NormalizedHaloAdjoint(torch.nn.Module):
     applying the transpose of the regridding followed by a reduce scatter. The
     transpose of regridding is implemented as a vector-Jacobian product through
     the forward operator using torch.func.vjp.
-
-    With boundary tiles, the VJP also returns contributions to the boundary sources,
-    which are dropped (the boundary tiles are not predicted). ``D_w`` is built the same way, so
-    points next to the boundary tiles are normalised by the weights of the predicted tiles
-    alone and a constant field still round-trips.
     """
 
     weights: torch.Tensor
@@ -462,7 +427,7 @@ class NormalizedHaloAdjoint(torch.nn.Module):
         padded_size = topology.padded_tile_size
         self._local_src_chunk = topology.tiles_per_rank * topology.tile_size**2
         self._global_src_size = self._local_src_chunk * topology.world_size
-        self._n_src = halo_exchange.n_src
+        self._n_src = halo_exchange.n_src  # may include sources that are not predicted
         device = halo_exchange.lon_deg.device
         dtype = halo_exchange.lon_deg.dtype
 
@@ -608,27 +573,3 @@ def _select_tile_interior(
         pad_width_data + tile_i * tile_size : pad_width_data + (tile_i + 1) * tile_size,
         pad_width_data + tile_j * tile_size : pad_width_data + (tile_j + 1) * tile_size,
     ]
-
-
-def _remap_to_sources(index: torch.Tensor, topology: TileTopology) -> torch.Tensor:
-    """Map full-cube KNN source indices onto the source vector (``global_tiles``,
-    then ``boundary_tiles``).
-
-    Raises if a halo target of a predicted tile reads a source outside those
-    tiles, i.e. if the boundary tiles are too thin for the halo.
-    """
-    npix = topology.tile_size**2
-    slot = {
-        tile: k
-        for k, tile in enumerate(topology.global_tiles + topology.boundary_tiles)
-    }
-    lookup = torch.tensor(
-        [slot.get(tile, -1) for tile in topology.full_cube_tiles], dtype=torch.long
-    )
-    tile_slot = lookup[index // npix]
-    if (tile_slot < 0).any():
-        raise ValueError(
-            f"{int((tile_slot < 0).sum())} halo sources lie outside the predicted "
-            "tiles and their boundary tiles"
-        )
-    return tile_slot * npix + index % npix

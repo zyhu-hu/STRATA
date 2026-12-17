@@ -28,7 +28,7 @@ from screamcast.distributed_halo import (
     DistributedTileKNNHaloPadding_AllGather,
     TileTopology,
 )
-from screamcast.regional import DriverBoundary
+from screamcast.regional import DriverBoundary, RegionalHaloPadding
 from screamcast.regional_topology import (
     WINDOW_FACE,
     RegionalTileTopology,
@@ -72,7 +72,9 @@ def _topology(size: tuple[int, int] | None) -> TileTopology:
 
 def _halo(topology, grid):
     lat, lon = grid
-    return DistributedTileKNNHaloPadding_AllGather.from_padded_face_grid(
+    regional = isinstance(topology, RegionalTileTopology)
+    halo = RegionalHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
+    return halo.from_padded_face_grid(
         topology=topology,
         lon=lon,
         lat=lat,
