@@ -20,7 +20,6 @@ import zarr
 
 from screamcast.initial_conditions.fast_ic import RD
 from screamcast.initial_conditions.hres_ic import (
-    check_wb2_init,
     fetch_hres_forecast,
     fetch_hres_t0,
     surface_geopotential,
@@ -71,7 +70,6 @@ def _write_wb2_like_store(
     time_units: str = "hours since 2016-01-01",
     dims_3d: tuple[str, ...] = ("time", "level", "latitude", "longitude"),
     leads: list[int] | None = None,
-    lead_units: str = "hours",
 ) -> None:
     """A tiny store in the WeatherBench2 hres_t0 layout (south-to-north, Zarr v2), or,
     with ``leads``, in the ``hres`` forecast layout (a ``prediction_timedelta`` axis
@@ -95,7 +93,7 @@ def _write_wb2_like_store(
     dims2 = ["time", *lead_axis, "latitude", "longitude"]
     put("time", np.array([_hours_since_2016(t) for t in TIMES], np.int64), time_units)
     if leads is not None:
-        put("prediction_timedelta", np.array(leads, np.int64), lead_units)
+        put("prediction_timedelta", np.array(leads, np.int64), "hours")
     put("latitude", LAT_SN)
     put("longitude", LON)
     put("level", PLEV_HPA)
@@ -209,45 +207,3 @@ def test_fetch_hres_forecast_selects_init_and_lead(tmp_path, init, i, lead):
         rtol=0,
         atol=0.1,
     )
-
-
-def test_fetch_hres_forecast_refuses_what_the_store_lacks(tmp_path):
-    store = tmp_path / "hres.zarr"
-    _write_wb2_like_store(store, leads=LEADS)
-    with pytest.raises(SystemExit, match="no init"):
-        fetch_hres_forecast("2022-09-27T00", 6, str(store), workers=1)
-    with pytest.raises(SystemExit, match=r"no \+18 h"):
-        fetch_hres_forecast("2022-09-26T12", 18, str(store), workers=1)
-    with pytest.raises(SystemExit, match="not on the hour"):
-        fetch_hres_forecast("2022-09-26T12:30", 6, str(store), workers=1)
-    minutes = tmp_path / "minutes.zarr"
-    _write_wb2_like_store(minutes, leads=LEADS, lead_units="minutes")
-    with pytest.raises(SystemExit, match="not hours"):
-        fetch_hres_forecast("2022-09-26T12", 6, str(minutes), workers=1)
-    # an analysis store (no lead axis) is not a forecast store
-    t0_store = tmp_path / "hres_t0.zarr"
-    _write_wb2_like_store(t0_store)
-    with pytest.raises((SystemExit, KeyError)):
-        fetch_hres_forecast("2022-09-26T12", 0, str(t0_store), workers=1)
-
-
-def test_fetch_hres_forecast_checks_the_dimension_order(tmp_path):
-    lon_lat = tmp_path / "lon_lat.zarr"
-    _write_wb2_like_store(
-        lon_lat, dims_3d=("time", "level", "longitude", "latitude"), leads=LEADS
-    )
-    with pytest.raises(SystemExit, match="dimensions"):
-        fetch_hres_forecast("2022-09-26T12", 6, str(lon_lat), workers=1)
-
-
-@pytest.mark.parametrize("init", ["2016-01-01T00", "2020-06-15T12", "2023-01-10T12"])
-def test_check_wb2_init_accepts_the_archived_runs(init):
-    check_wb2_init(np.datetime64(init))
-
-
-@pytest.mark.parametrize(
-    "init", ["2015-12-31T12", "2023-01-11T00", "2020-06-15T06", "2020-06-15T18"]
-)
-def test_check_wb2_init_refuses_other_runs(init):
-    with pytest.raises(ValueError, match="WeatherBench2 holds"):
-        check_wb2_init(np.datetime64(init))

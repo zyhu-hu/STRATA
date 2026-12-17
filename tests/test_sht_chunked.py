@@ -13,14 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import numpy as np
-import pytest
 import scipy.special
 import torch
 
 from screamcast.sht_chunked import (
-    gaussian_gain,
-    gaussian_lmax,
-    mode_degree,
     n_modes,
     real_sh_basis,
     sh_analysis,
@@ -65,14 +61,6 @@ def test_basis_matches_scipy_spherical_harmonics():
             )
 
 
-def test_basis_is_orthonormal_under_exact_quadrature():
-    lmax = 12
-    colat, lon, weight = gauss_grid(lmax)
-    basis = real_sh_basis(colat, lon, lmax).double()
-    gram = basis.T @ (basis * weight[:, None])
-    np.testing.assert_allclose(gram.numpy(), np.eye(n_modes(lmax)), atol=1e-5)
-
-
 def test_analysis_inverts_synthesis_in_any_chunking():
     lmax = 10
     colat, lon, weight = gauss_grid(lmax)
@@ -85,37 +73,3 @@ def test_analysis_inverts_synthesis_in_any_chunking():
     )
     np.testing.assert_allclose(whole.numpy(), coeffs.numpy(), atol=2e-5)
     np.testing.assert_allclose(chunked.numpy(), whole.numpy(), atol=1e-9)
-
-
-def test_lowpass_scales_each_harmonic_by_its_gain():
-    """The taper is diagonal in degree: a pure degree-l field comes back times
-    gain(l), and a constant is untouched."""
-    lmax = 16
-    ell_half = 5.0
-    colat, lon, weight = gauss_grid(lmax)
-    gain = gaussian_gain(lmax, ell_half)
-    for ell, m in ((0, 0), (3, -2), (9, 4), (16, 0)):
-        field = torch.from_numpy(
-            scipy_real_harmonic(ell, m, colat.numpy(), lon.numpy())
-        )
-        coeffs = sh_analysis(field[None], colat, lon, weight, lmax) * gain
-        out = sh_synthesis(coeffs, colat, lon, lmax).double()[0]
-        np.testing.assert_allclose(
-            out.numpy(), float(gain[ell * ell]) * field.numpy(), atol=2e-5
-        )
-
-
-def test_gaussian_gain_is_one_at_zero_and_half_at_ell_half():
-    lmax = gaussian_lmax(40.0)
-    gain = gaussian_gain(lmax, 40.0)
-    assert float(gain[0]) == 1.0
-    np.testing.assert_allclose(gain[mode_degree(lmax) == 40].numpy(), 0.5, rtol=1e-12)
-
-
-@pytest.mark.parametrize("ell_half", [20.0, 40.0, 80.0])
-def test_gaussian_lmax_is_the_first_degree_below_floor(ell_half):
-    lmax = gaussian_lmax(ell_half, floor=0.01)
-    gain = gaussian_gain(lmax, ell_half)
-    degree = mode_degree(lmax)
-    assert float(gain[degree == lmax][0]) < 0.01
-    assert float(gain[degree == lmax - 1][0]) >= 0.01

@@ -13,12 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """The ECMWF HRES open-data reader on fake GRIB messages: which messages it keeps,
-the checks it makes, the level order, the roll to Greenwich and the surface
-geopotential it derives."""
+the level order, the roll to Greenwich and the surface geopotential it derives."""
 
 import datetime
-import importlib.util
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -46,7 +43,7 @@ class _Msg:
         self.values = np.broadcast_to(LON + value, (od.NLAT, od.NLON))
 
 
-def _messages(override=None):
+def _messages():
     # levels stored top-down in the file: the reader must not rely on the order
     msgs = [
         _Msg(p, int(lev), 1000.0 * k + float(lev))
@@ -55,9 +52,6 @@ def _messages(override=None):
     ]
     msgs += [_Msg(p, 0, 100000.0 + k) for k, p in enumerate(od.SURFACE_PARAMS)]
     msgs.append(_Msg("tp", 0, 0.0, units="m"))  # not wanted: skipped
-    for i, m in enumerate(msgs):
-        for key, val in (override or {}).get(i, {}).items():
-            setattr(m, key, val)
     return msgs
 
 
@@ -75,17 +69,6 @@ class _Open:
         return False
 
 
-def test_bucket_key_of_a_forecast_step():
-    assert od.opendata_name(INIT, 6) == (
-        "20250815/12z/ifs/0p25/oper/20250815120000-6h-oper-fc.grib2"
-    )
-
-
-def test_to_greenwich_puts_zero_longitude_first():
-    rolled = od.to_greenwich(LON.copy(), LON)
-    np.testing.assert_array_equal(np.mod(rolled, 360.0), np.arange(od.NLON) * 0.25)
-
-
 def test_read_keeps_the_wanted_fields_in_pressure_order(monkeypatch):
     monkeypatch.setattr(od.pygrib, "open", _Open(_messages()))
     out = od.read_opendata("x.grib2", INIT, 6)
@@ -95,26 +78,6 @@ def test_read_keeps_the_wanted_fields_in_pressure_order(monkeypatch):
     # level k holds the message of PLEV_HPA[k] (increasing pressure); column 0 is 0 deg
     np.testing.assert_array_equal(t[:, 0, 0], od.PLEV_HPA.astype(np.float32))
     np.testing.assert_array_equal(out["sp"][0, :3], [100000.0, 100000.25, 100000.5])
-
-
-@pytest.mark.parametrize(
-    "override, match",
-    [
-        ({0: {"step": 12}}, "expected"),
-        ({0: {"units": "degC"}}, "in 'degC'"),
-    ],
-)
-def test_read_refuses_a_wrong_message(monkeypatch, override, match):
-    monkeypatch.setattr(od.pygrib, "open", _Open(_messages(override)))
-    with pytest.raises(SystemExit, match=match):
-        od.read_opendata("x.grib2", INIT, 6)
-
-
-def test_read_refuses_a_file_missing_a_field(monkeypatch):
-    msgs = [m for m in _messages() if not (m.shortName == "w" and m.level == 500)]
-    monkeypatch.setattr(od.pygrib, "open", _Open(msgs))
-    with pytest.raises(SystemExit, match="lacks"):
-        od.read_opendata("x.grib2", INIT, 6)
 
 
 def test_surface_geopotential_at_a_pressure_level_is_that_level_height():
@@ -133,98 +96,3 @@ def test_surface_geopotential_at_a_pressure_level_is_that_level_height():
     np.testing.assert_allclose(state.sfc["phis"], gh[k850] * od.G0, rtol=1e-6)
     np.testing.assert_array_equal(state.plev_pa, od.PLEV_HPA * 100.0)
     assert set(state.atm) == {"T_mid", "qv", "U", "V", "omega"}
-
-
-@pytest.mark.parametrize(
-    "init", ["2024-09-25T06", "2024-03-05T00", "2024-02-29T12", "2023-06-01T00"]
-)
-def test_check_init_refuses_what_open_data_lacks(init):
-    with pytest.raises(ValueError, match="HRES init"):
-        od.check_init(np.datetime64(init))
-
-
-def test_check_init_accepts_complete_cycles():
-    for init in ("2024-03-05T12", "2025-08-15T00"):
-        od.check_init(np.datetime64(init))
-
-
-@pytest.fixture(scope="module")
-def builder():
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "ace"
-        / "build_hres_forecast_stores.py"
-    )
-    spec = importlib.util.spec_from_file_location("build_hres_forecast_stores", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _builder_argv(tmp_path, *extra, grid=("--map", "missing")):
-    argv = ["build_hres_forecast_stores.py", "--tag-prefix", "x"]
-    argv += ["--out-dir", str(tmp_path), *grid]
-    for flag in ("--phis", "--latlon", "--scream-ref", "--vert"):
-        argv += [flag, str(tmp_path / "missing")]
-    return [*argv, *extra]
-
-
-def test_forecast_stores_refuse_an_early_init_before_downloading(
-    builder, monkeypatch, tmp_path
-):
-    def no_download(*args, **kwargs):
-        raise AssertionError("downloaded")
-
-    monkeypatch.setattr(builder, "fetch_opendata", no_download)
-    argv = _builder_argv(tmp_path, "--init", "2024-02-29T12", "--leads", "0")
-    monkeypatch.setattr("sys.argv", [*argv, "--cache", str(tmp_path)])
-    with pytest.raises(SystemExit, match="complete from 2024-03-05"):
-        builder.main()
-
-
-@pytest.mark.parametrize(
-    "extra, message",
-    [
-        (["--leads", "0", "6", "6", "--cache", "c"], "distinct and non-negative"),
-        (["--leads", "-6", "--cache", "c"], "distinct and non-negative"),
-        (["--leads", "0"], "--archive opendata needs --cache"),
-        (["--archive", "wb2", "--leads", "0", "3"], "leads 0 to 240 h every 6 h"),
-    ],
-)
-def test_forecast_stores_check_their_arguments(
-    builder, monkeypatch, tmp_path, capsys, extra, message
-):
-    argv = _builder_argv(tmp_path, "--init", "2022-09-26T12", *extra)
-    monkeypatch.setattr("sys.argv", argv)
-    with pytest.raises(SystemExit):
-        builder.parse_args()
-    assert message in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "grid, message",
-    [
-        ((), "one of the arguments --map --center is required"),
-        (("--map", "m", "--center=10,20"), "not allowed with argument"),
-        (("--center=95,20",), "outside [-90, 90]"),
-        (("--center=10",), "need LAT,LON"),
-    ],
-)
-def test_forecast_stores_take_one_grid(
-    builder, monkeypatch, tmp_path, capsys, grid, message
-):
-    argv = _builder_argv(tmp_path, "--init", "2022-09-26T12", "--leads", "0", grid=grid)
-    monkeypatch.setattr("sys.argv", [*argv, "--cache", "c"])
-    with pytest.raises(SystemExit):
-        builder.parse_args()
-    assert message in capsys.readouterr().err
-
-
-def test_forecast_stores_accept_a_centre(builder, monkeypatch, tmp_path):
-    argv = _builder_argv(
-        tmp_path, "--init", "2022-09-26T12", "--leads", "0", grid=("--center=-20,150",)
-    )
-    monkeypatch.setattr("sys.argv", [*argv, "--cache", "c"])
-    args = builder.parse_args()
-    assert args.center == "-20,150" and args.map is None

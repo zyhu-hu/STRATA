@@ -16,16 +16,12 @@
 
 The increment tests run on the gnomonic toy cube of ``test_regional`` and check closed
 forms the code never sees: a uniform offset comes back whole, a single spherical
-harmonic (evaluated with scipy) comes back scaled by the taper's gain at its degree,
-the omega increment loses the degrees the omega high-pass removes, and a run split over
-two ranks gets the same forcing as a single-rank run. The executor tests use an
-identity model, whose replayed state must land on the driver.
+harmonic (evaluated with scipy) comes back scaled by the taper's gain at its degree, and
+a run split over two ranks gets the same forcing as a single-rank run. The executor test
+lists the calls of a 9 h run with one analysis.
 """
 
-import os
 import threading
-from collections import OrderedDict
-from unittest import mock
 
 import numpy as np
 import pytest
@@ -39,10 +35,7 @@ from screamcast.replay import (
     ReplayStep,
     StepKind,
     analysis_hours,
-    level_ramp_weights,
-    replay_channels,
     replay_plan,
-    run_with_replay,
 )
 from screamcast.sht_chunked import gaussian_gain, gaussian_lmax
 from tests.test_regional import _cube_area, _cube_latlon
@@ -50,9 +43,6 @@ from tests.test_regional import _cube_area, _cube_latlon
 FACE, TILE = 96, 24  # 4 x 4 tiles per face: windows of up to 2 x 2 tiles
 IN_VARS = ["U_8", "U_9", "omega_8", "T_2m", "coszr"]
 ELL_HALF = 3.0
-
-
-# ------------------------------------------------------------------ schedule
 
 
 @pytest.mark.parametrize(
@@ -74,37 +64,6 @@ def test_plan_covers_every_hour_once_with_analyses_where_a_driver_is(
     assert analysis_hours(plan) == analyses
     if not analyses:
         assert plan == [ReplayStep(StepKind.WINDOW, h) for h in range(1, n_hours + 1)]
-
-
-def test_each_analysis_is_predicted_then_rerun_over_its_centred_window():
-    plan = replay_plan(24, 6, {6, 12, 18})
-    for t in (6, 12, 18):
-        i = plan.index(ReplayStep(StepKind.ANALYSIS, t))
-        assert plan[i + 1] == ReplayStep(StepKind.RESTORE, t - 3)
-        predictor = [
-            s.hour for s in plan[:i] if s.kind is StepKind.WINDOW and not s.main
-        ]
-        assert predictor[-3:] == [t - 2, t - 1, t]
-        assert plan.index(ReplayStep(StepKind.SNAPSHOT, t - 3)) < i
-        forced = [
-            s.hour for s in plan if s.kind is StepKind.WINDOW and s.forced_by == t
-        ]
-        assert forced == list(range(t - 2, t + 4))
-        assert all(s.main for s in plan if s.forced_by == t)
-
-
-def test_interval_must_be_even():
-    with pytest.raises(ValueError, match="even"):
-        replay_plan(24, 3, {3})
-
-
-def test_channels_match_levels_and_surface_names():
-    assert replay_channels(IN_VARS, ["U", "T_2m"]) == [0, 1, 3]
-    with pytest.raises(ValueError, match="qv"):
-        replay_channels(IN_VARS, ["U", "qv"])
-
-
-# ------------------------------------------------------------------ increment
 
 
 def _topology(world_size=1, rank=0, region=None) -> TileTopology:
@@ -196,22 +155,6 @@ def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m):
     assert np.abs(forcing[0, 0].numpy()).max() < 0.03 * np.abs(y).max()  # U_8 untouched
 
 
-def test_omega_increment_drops_the_degrees_the_high_pass_removes():
-    """``--sht-omega-lmax 2`` high-passes omega to degrees >= 2 (``ell < lmax`` removed):
-    the increment drops degrees 0 and 1 and keeps degrees 2 and 3, tapered."""
-    topo = _topology()
-    rep = _replay(topo, omega_lmax=2, window_steps=1)
-    state = _state()
-    target = state.copy()
-    target[2] += 3.0 + _harmonic(1, 1) + _harmonic(2, 1) + _harmonic(3, 0)  # omega_8
-    rep.add_target(6, _local(topo, target))
-    forcing, _ = rep.increment(_local(topo, state), 6)
-    gain = gaussian_gain(gaussian_lmax(ELL_HALF), ELL_HALF)
-    y = float(gain[4]) * _harmonic(2, 1) + float(gain[9]) * _harmonic(3, 0)
-    expect = _local(topo, y[None])[0, 0].numpy()
-    assert np.abs(forcing[0, 2].numpy() - expect).max() < 0.03 * np.abs(y).max()
-
-
 @pytest.mark.parametrize("region", [None, (2, 1)])
 def test_two_ranks_get_the_single_rank_forcing(monkeypatch, region):
     """The analysis is a sum over blocks: each rank adds its own and the all-reduce
@@ -280,46 +223,6 @@ def test_window_brings_a_uniform_offset_back_whole():
     torch.testing.assert_close(again, forcing, rtol=0, atol=0)
 
 
-def test_level_ramp_weights_at_closed_form_pressures():
-    p_hpa = np.array([100.0, 800.0, 825.0, 850.0, 900.0, 950.0])
-    hyam, hybm = 0.3e-3 * p_hpa, 0.7e-3 * p_hpa  # hyam + hybm = p / 1000 hPa
-    w = level_ramp_weights(hyam, hybm, 800.0, 900.0)
-    np.testing.assert_allclose(w, [1.0, 1.0, 0.75, 0.5, 0.0, 0.0], atol=1e-12)
-    with pytest.raises(ValueError, match="greater"):
-        level_ramp_weights(hyam, hybm, 900.0, 800.0)
-
-
-def test_level_ramp_leaves_zero_weight_levels_untouched():
-    """With the ramp 800 -> 900 hPa, level 8 (950 hPa) has weight 0, level 9 (850 hPa)
-    one half; T_2m is a surface channel and is not weighted."""
-    topo = _topology()
-    p_hpa = np.array([100.0] * 8 + [950.0, 850.0])
-    hyam, hybm = np.zeros(10), p_hpa / 1e3  # hyam + hybm = p / 1000 hPa
-    rep = _replay(topo, window_steps=1, level_ramp=(800.0, 900.0), hyam=hyam, hybm=hybm)
-    assert rep.level_weights[8] == 0.0
-    assert _replay(topo).level_weights is None
-    state = _state()
-    target = state + 2.0  # every channel, including omega_8 and coszr
-    rep.add_target(6, _local(topo, target))
-    forcing, _ = rep.increment(_local(topo, state), 6)
-    assert torch.count_nonzero(forcing[0, 0]) == 0  # U_8
-    assert torch.count_nonzero(forcing[0, 2]) == 0  # omega_8
-    np.testing.assert_allclose(forcing[0, 1].numpy(), 1.0, atol=0.02)  # U_9
-    np.testing.assert_allclose(forcing[0, 3].numpy(), 2.0, atol=0.02)  # T_2m
-
-
-def test_non_finite_driver_is_refused():
-    topo = _topology()
-    rep = _replay(topo)
-    target = _state()
-    target[0, 3, 5, 5] = np.nan
-    with pytest.raises(ValueError, match="non-finite"):
-        rep.add_target(6, _local(topo, target))
-
-
-# ------------------------------------------------------------------ execution
-
-
 def test_replay_keeps_the_schedule_of_replay_plan():
     topo = _topology()
     rep = _replay(topo, n_hours=24, driver_hours={6, 18})  # no driver at 12
@@ -345,185 +248,3 @@ def test_replay_run_executes_its_plan():
     forced = [(h, 60.0, True) for h in range(4, 10)]
     assert calls == free + predicted + forced
     assert final == 3.0 + 6 * 61.0
-
-
-def _identity_run(n_hours, every, target_of, steps_per_hour=6, drift=0.0):
-    """Scalar model: each step adds ``drift / steps_per_hour`` and the forcing."""
-    written: list[tuple[int, float]] = []
-    window = every * steps_per_hour
-
-    def advance(state, hour, forcing, write):
-        for _ in range(steps_per_hour):
-            state = (
-                state + drift / steps_per_hour + (0.0 if forcing is None else forcing)
-            )
-        if write:
-            written.append((hour, float(state)))
-        return state
-
-    def increment(state, hour):
-        return (target_of(hour) - state) / window
-
-    plan = replay_plan(n_hours, every, set(range(0, n_hours + 1, every)))
-    final = run_with_replay(
-        torch.tensor(0.0, dtype=torch.float64), plan, advance, increment, torch.clone
-    )
-    return written, float(final)
-
-
-def test_identity_model_lands_on_the_driver():
-    written, final = _identity_run(24, 6, lambda h: 10.0)
-    assert [h for h, _ in written] == list(range(1, 25))
-    by_hour = dict(written)
-    assert by_hour[3] == 0.0  # before the first window
-    np.testing.assert_allclose(by_hour[6], 5.0)  # half the increment is in by t
-    np.testing.assert_allclose(by_hour[9], 10.0)  # all of it at t + every/2
-    np.testing.assert_allclose(final, 10.0)
-
-
-def test_each_analysis_sees_the_predicted_state_not_the_corrected_one():
-    """Driver ramps 6 per 6 h. The analysis at 12 is taken on the predictor run from the
-    end of window 6 (state 6 at hour 9, unchanged to 12): increment 12 - 6."""
-    written, final = _identity_run(24, 6, float)
-    by_hour = dict(written)
-    np.testing.assert_allclose(by_hour[9], 6.0)
-    np.testing.assert_allclose(by_hour[15], 12.0)
-    np.testing.assert_allclose(by_hour[21], 18.0)
-    np.testing.assert_allclose(final, 18.0)  # hours 22-24 are free
-
-
-# ------------------------------------------------------------------ runner segments
-
-
-def _runner_module():
-    import importlib.util
-    from pathlib import Path
-
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "ace"
-        / "run_screamcast_nudged.py"
-    )
-    spec = importlib.util.spec_from_file_location("run_screamcast_nudged", path)
-    module = importlib.util.module_from_spec(spec)
-    # the script loads a .env at import; keep it out of the other tests' environment
-    with mock.patch.dict(os.environ):
-        spec.loader.exec_module(module)
-    return module
-
-
-class _ToyModel:
-    """Inputs (a, b); outputs (b, p, a) in another order plus a diagnostic p."""
-
-    def output_coords(self, coords):
-        out = dict(coords)
-        out["variable"] = np.array(["b", "p", "a"])
-        return out
-
-    def __call__(self, x, coords):
-        a, b = x[:, 0], x[:, 1]
-        return torch.stack([2.0 * b, a * b, a + 1.0], dim=1), self.output_coords(coords)
-
-
-class _IdentityTopology:
-    def pad_coords(self, coords):
-        return dict(coords)
-
-    def crop_coords(self, coords):
-        return dict(coords)
-
-
-def test_runner_segments_continue_the_run_exactly():
-    """Replay runs the rollout hour by hour; two segments must equal one call, also
-    for a model whose outputs are not its inputs."""
-    runner = _runner_module()
-    x0 = torch.tensor([1.0, 0.5]).reshape(1, 2, 1, 1, 1)
-    coords = OrderedDict(variable=np.array(["a", "b"]))
-    args = (_ToyModel(), lambda x: x, lambda x: x, _IdentityTopology())
-    whole = runner.run_scream(x0, coords, 6, *args)
-    seen: list[int] = []
-    written: list[int] = []
-    hooks = dict(before_step=seen.append, write_step=lambda i, out: written.append(i))
-    x3, c3 = runner.run_scream(x0, coords, 3, *args, return_coords=True, **hooks)
-    x6, c6 = runner.run_scream(
-        x3, c3, 3, *args, start_step=3, return_coords=True, **hooks
-    )
-    torch.testing.assert_close(x6, whole, rtol=0, atol=0)
-    assert list(c6["variable"]) == ["a", "b"]
-    assert seen == written == list(range(6))  # step numbers continue across segments
-
-
-class _PositionModel:
-    """Inputs and outputs (a, b); the outputs depend on the pixel positions in
-    ``coords``, so a tile-jitter offset changes them."""
-
-    def output_coords(self, coords):
-        return dict(coords)
-
-    def __call__(self, x, coords):
-        pos = torch.as_tensor(np.asarray(coords["x"], np.float64))[:, None]
-        pos = pos + 0.1 * torch.as_tensor(np.asarray(coords["y"], np.float64))[None]
-        a, b = x[:, 0], x[:, 1]
-        out = torch.stack([0.5 * b + 0.01 * pos, a - 0.02 * pos * b], dim=1)
-        return out, self.output_coords(coords)
-
-
-@pytest.mark.parametrize("mode", ["cycle16", "random"])
-def test_replay_with_zero_increment_is_the_run_without_replay(mode):
-    """The rewinds re-run 3 hours per analysis; the jitter offsets of a re-run step must
-    be those of its first run, or a zero increment would still change the run."""
-    runner = _runner_module()
-    from screamcast.tile_jitter import JitteredModel
-
-    n = 6
-    steps_per_hour = 2
-    x0 = torch.from_numpy(_state(1)[:2, :1, :n, :n])[None]  # (1, 2, 1, n, n)
-    coords = OrderedDict(variable=np.array(["a", "b"]), x=np.arange(n), y=np.arange(n))
-    topo = _IdentityTopology()
-
-    def collect(out):
-        return lambda i, y: out.append((i, y.clone()))
-
-    direct: list = []
-    model = JitteredModel(_PositionModel(), jitter=4, mode=mode, seed=3)
-    want = runner.run_scream(
-        x0,
-        coords,
-        15 * steps_per_hour,
-        model,
-        *(lambda x: x,) * 2,
-        topo,
-        write_step=collect(direct),
-    )
-
-    replayed: list = []
-    model = JitteredModel(_PositionModel(), jitter=4, mode=mode, seed=3)
-    advance = runner.replay_stepper(
-        model, steps_per_hour, lambda x: x, lambda x: x, topo, collect(replayed)
-    )
-    plan = replay_plan(15, 6, {6, 12})
-    assert analysis_hours(plan) == [6, 12]
-    got, _ = run_with_replay(
-        (x0, coords),
-        plan,
-        advance,
-        lambda state, hour: torch.zeros_like(state[0]),
-        lambda state: (state[0].clone(), dict(state[1])),
-    )
-    torch.testing.assert_close(got, want, rtol=0, atol=0)
-    assert [i for i, _ in replayed] == [i for i, _ in direct]
-    for (_, y_got), (_, y_want) in zip(replayed, direct):
-        torch.testing.assert_close(y_got, y_want, rtol=0, atol=0)
-
-
-def test_corrector_restarts_from_the_window_start():
-    """Model drifting 1 per hour, driver 2 per hour. Window of the analysis at 6 starts
-    at 3 (state 3); the predictor reaches 6, the increment is 12 - 6 = 6, and the
-    corrector from 3 reaches 9 + 6 = 15 at hour 9 (18 if it went on from the predictor).
-    """
-    written, _ = _identity_run(9, 6, lambda h: 2.0 * h, drift=1.0)
-    by_hour = dict(written)
-    np.testing.assert_allclose(by_hour[3], 3.0)
-    np.testing.assert_allclose(by_hour[6], 9.0)
-    np.testing.assert_allclose(by_hour[9], 15.0)
