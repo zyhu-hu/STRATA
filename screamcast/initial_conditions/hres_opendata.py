@@ -19,8 +19,9 @@ forecasts (00 and 12 UTC) on a 0.25 deg 721x1440 grid with t, q, u, v, w and z o
 pressure levels 50-1000 hPa (``PLEV_HPA``) and sp and 2t at the surface. The first
 forecast with all of these is 2024-03-05 12 UTC (``FIRST_INIT``): the files from
 2024-02-29 lack four pressure levels and w. earth2studio's ``IFS_FX`` reads them (it
-needs the ``ecmwf-opendata`` package) into its cache, ``EARTH2STUDIO_CACHE``; a 503 from
-the bucket is retried by ecmwf-opendata after 120 s.
+needs the ``ecmwf-opendata`` package) into its cache, ``EARTH2STUDIO_CACHE``. It sends
+the 80 requests of a lead at once and the bucket answers many of them with 503 "Slow
+Down"; ``fetch_ifs_forecast`` shortens ecmwf-opendata's wait before a retry.
 
 ``ifs_state`` builds what ``hres_ic.fetch_hres_t0`` builds from WeatherBench2: the
 geopotential is ECMWF's ``gh * G0`` (earth2studio gives ``gh * E2S_GRAVITY``) and the
@@ -42,6 +43,8 @@ G0 = 9.80665  # WMO standard gravity, ECMWF's gh = z / G0
 E2S_GRAVITY = 9.81  # earth2studio's IFS lexicon returns z = gh * 9.81
 PLEV_HPA = np.array([50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000])
 NLAT, NLON = 721, 1440
+RETRY_AFTER_S = 2  # wait before a request the bucket refused is sent again
+FETCH_TIMEOUT_S = 3600  # earth2studio's limit for one lead
 HRES_ATM = {"T_mid": "t", "qv": "q", "U": "u", "V": "v", "omega": "w"}
 
 
@@ -99,7 +102,11 @@ def fetch_ifs_forecast(init: np.datetime64, lead: int) -> PressureLevelState:
     from earth2studio.data import IFS_FX  # loads CUDA libraries: import on use
 
     start = np.datetime64(init, "s").astype(datetime.datetime)
-    da = IFS_FX(source="aws", cache=True, verbose=False)(
-        start, datetime.timedelta(hours=lead), ifs_variables()
+    source = IFS_FX(
+        source="aws", cache=True, verbose=False, async_timeout=FETCH_TIMEOUT_S
     )
+    # ecmwf-opendata waits 120 s after a 503; with hundreds of them per forecast
+    # (measured 2026-12-17) that ran into earth2studio's 600 s timeout
+    source.client.retry_after = RETRY_AFTER_S
+    da = source(start, datetime.timedelta(hours=lead), ifs_variables())
     return ifs_state(da.isel(time=0, lead_time=0))
