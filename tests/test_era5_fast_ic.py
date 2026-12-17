@@ -183,7 +183,7 @@ def test_isothermal_atmosphere_at_rest_gives_closed_form_ic():
     def level_field(value: float) -> np.ndarray:
         return np.full((nk, 1, ncol), value, dtype=np.float32)
 
-    era5 = F.Era5(
+    era5 = F.PressureLevelState(
         atm={
             "T_mid": level_field(t_iso),
             "qv": level_field(0.0),
@@ -299,7 +299,7 @@ def _identity_map(ncol: int) -> torch.Tensor:
     )
 
 
-def _run_build_ic(era5: F.Era5, phis_dst: np.ndarray) -> dict:
+def _run_build_ic(era5: F.PressureLevelState, phis_dst: np.ndarray) -> dict:
     emitted: dict = {}
 
     def emit(name: str, j: int, field: torch.Tensor) -> None:
@@ -325,7 +325,7 @@ def test_build_ic_moves_ps_to_the_scream_surface_in_a_standard_atmosphere():
     def level_field(values: np.ndarray) -> np.ndarray:
         return np.repeat(values[:, None, None], ncol, axis=2).astype(np.float32)
 
-    era5 = F.Era5(
+    era5 = F.PressureLevelState(
         atm={
             "T_mid": level_field(t_src),
             "qv": level_field(np.zeros(nk)),
@@ -376,7 +376,7 @@ def test_build_ic_keeps_subsaturated_qv_and_clips_supersaturated_qv():
     def level_field(value: float) -> np.ndarray:
         return np.full((nk, 1, ncol), value, dtype=np.float32)
 
-    era5 = F.Era5(
+    era5 = F.PressureLevelState(
         atm={
             "T_mid": level_field(t_iso),
             "qv": qv,

@@ -34,7 +34,7 @@ import datetime
 import numpy as np
 import xarray as xr
 
-from screamcast.initial_conditions.fast_ic import Era5
+from screamcast.initial_conditions.fast_ic import PressureLevelState
 from screamcast.initial_conditions.hres_ic import surface_geopotential
 
 FIRST_INIT = np.datetime64("2024-03-05T12", "h")  # checked 2026-11-19
@@ -66,9 +66,9 @@ def ifs_variables() -> list[str]:
     return [f"{p}{int(lev)}" for p in "tquvwz" for lev in PLEV_HPA] + ["sp", "t2m"]
 
 
-def ifs_state(da: xr.DataArray) -> Era5:
+def ifs_state(da: xr.DataArray) -> PressureLevelState:
     """One time and lead of ``IFS_FX`` (dims variable, lat, lon; north to south from
-    Greenwich) as the ``Era5`` that ``fast_ic.build_ic`` takes."""
+    Greenwich) as the ``PressureLevelState`` that ``fast_ic.build_ic`` takes."""
     lat, lon = da["lat"].values, da["lon"].values
     if da.dims != ("variable", "lat", "lon") or (lat.size, lon.size) != (NLAT, NLON):
         raise SystemExit(f"IFS grid is {dict(da.sizes)}, expected {NLAT}x{NLON}")
@@ -83,7 +83,7 @@ def ifs_state(da: xr.DataArray) -> Era5:
     geopotential = (levels("z") * (G0 / E2S_GRAVITY)).astype(np.float32)
     sp = da.sel(variable="sp").values.astype(np.float32)
     phis = surface_geopotential(geopotential, fields["t"][-1], plev_pa, sp)
-    return Era5(
+    return PressureLevelState(
         atm={key: fields[p] for key, p in HRES_ATM.items()},
         sfc={
             "ps": sp,
@@ -94,7 +94,7 @@ def ifs_state(da: xr.DataArray) -> Era5:
     )
 
 
-def fetch_ifs_forecast(init: np.datetime64, lead: int) -> Era5:
+def fetch_ifs_forecast(init: np.datetime64, lead: int) -> PressureLevelState:
     """The ``lead``-hour state of the HRES forecast from ``init``."""
     from earth2studio.data import IFS_FX  # loads CUDA libraries: import on use
 

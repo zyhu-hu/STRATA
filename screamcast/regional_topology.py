@@ -17,9 +17,10 @@
 ``RegionalTileTopology`` is the ``TileTopology`` of a run that predicts only the tiles
 of a window, a rectangle of tiles whose one-tile frame of boundary tiles lies on the same
 face.
-``centred_region`` places an ``N x M``-tile window around the centre of ``WINDOW_FACE``,
-which the rotated grid of ``screamcast.rotation`` puts on the window's centre;
-``RegionalTileTopology.centred`` is the topology of that window.
+``centered_window`` places an ``N x M``-tile window around the center of
+``WINDOW_FACE``, which the rotated grid of ``screamcast.rotation`` puts on the window's
+center;
+``RegionalTileTopology.centered`` is the topology of that window.
 """
 
 from __future__ import annotations
@@ -30,33 +31,33 @@ import torch
 
 from screamcast.distributed_halo import Tile, TileTopology
 
-# The face a --region-tiles window is centred on (an equatorial face; the rotated grid
-# of screamcast.rotation puts its centre on the window's centre). Its rows run north and
+# The face a --window-tiles window is centered on (an equatorial face; the rotated grid
+# of screamcast.rotation puts its center on the window's center). Its rows run north and
 # its columns east.
 WINDOW_FACE = 3
 
-Region = tuple[int, int, int, int, int]  # (face, i0, i1, j0, j1), tiles, half-open
+Window = tuple[int, int, int, int, int]  # (face, i0, i1, j0, j1), tiles, half-open
 
 
-def parse_region_tiles(text: str) -> tuple[int, int]:
+def parse_window_tiles(text: str) -> tuple[int, int]:
     """``"N,M"`` -> ``(N, M)``: N rows (south to north) by M columns of tiles."""
     parts = text.split(",")
     if len(parts) != 2:
-        raise ValueError(f"--region-tiles needs N,M, got {text!r}")
+        raise ValueError(f"--window-tiles needs N,M, got {text!r}")
     n_rows, n_cols = (int(v) for v in parts)
     return n_rows, n_cols
 
 
-def centred_region(n_rows: int, n_cols: int, tiles_per_dim: int) -> Region:
-    """The ``n_rows x n_cols``-tile window around the centre of ``WINDOW_FACE``: first
+def centered_window(n_rows: int, n_cols: int, tiles_per_dim: int) -> Window:
+    """The ``n_rows x n_cols``-tile window around the center of ``WINDOW_FACE``: first
     row ``(tiles_per_dim - n_rows) // 2``, first column likewise. With an odd count on
-    an even face (or the reverse) the window sits half a tile off centre toward the
+    an even face (or the reverse) the window sits half a tile off center toward the
     lower index: south for rows, west for columns. The window and its boundary
     tiles must fit inside the face: ``1 <= n_rows, n_cols <= tiles_per_dim - 2``."""
     limit = tiles_per_dim - 2
     if not (1 <= n_rows <= limit and 1 <= n_cols <= limit):
         raise ValueError(
-            f"--region-tiles {n_rows},{n_cols}: a window with its boundary tiles must "
+            f"--window-tiles {n_rows},{n_cols}: a window with its boundary tiles must "
             f"fit in a face of {tiles_per_dim} x {tiles_per_dim} tiles (1 to {limit} "
             "per side)"
         )
@@ -67,55 +68,55 @@ def centred_region(n_rows: int, n_cols: int, tiles_per_dim: int) -> Region:
 
 @dataclass(frozen=True, kw_only=True)
 class RegionalTileTopology(TileTopology):
-    """A ``TileTopology`` restricted to a window: only the tiles of ``region`` (``(face,
+    """A ``TileTopology`` restricted to a window: only the tiles of ``window`` (``(face,
     i0, i1, j0, j1)``, tiles, half-open) are predicted and distributed over the ranks,
     row-major; ``global_tiles``, ``total_tiles`` and ``local_tiles`` refer to them.
     ``boundary_tiles`` are the one-tile frame around the window on the same face: not
     predicted, they only supply the halo sources at the window edge. Boxes are in pixels
     of the face."""
 
-    region: Region
+    window: Window
 
     def __post_init__(self) -> None:
         if self.face_size % self.tile_size != 0:
             raise ValueError(
                 f"face_size={self.face_size} must be divisible by tile_size={self.tile_size}"
             )
-        face, i0, i1, j0, j1 = self.region
+        face, i0, i1, j0, j1 = self.window
         last = self.tiles_per_dim - 1
         if not (
             0 <= face < self.n_faces and 1 <= i0 < i1 <= last and 1 <= j0 < j1 <= last
         ):
             raise ValueError(
-                f"region {self.region}: the window and its boundary tiles must lie inside "
+                f"window {self.window}: the window and its boundary tiles must lie inside "
                 f"one face of {self.tiles_per_dim} x {self.tiles_per_dim} tiles"
             )
         super().__post_init__()
 
     @classmethod
-    def centred(cls, tiles: str, **kwargs) -> RegionalTileTopology:
-        """The topology of the ``"N,M"``-tile window (``--region-tiles``) centred on
-        ``WINDOW_FACE`` (``centred_region``); ``kwargs`` are the ``TileTopology``
+    def centered(cls, tiles: str, **kwargs) -> RegionalTileTopology:
+        """The topology of the ``"N,M"``-tile window (``--window-tiles``) centered on
+        ``WINDOW_FACE`` (``centered_window``); ``kwargs`` are the ``TileTopology``
         arguments."""
         tiles_per_dim = kwargs["face_size"] // kwargs["tile_size"]
-        region = centred_region(*parse_region_tiles(tiles), tiles_per_dim)
-        return cls(**kwargs, region=region)
+        window = centered_window(*parse_window_tiles(tiles), tiles_per_dim)
+        return cls(**kwargs, window=window)
 
     @property
     def total_tiles(self) -> int:
-        _, i0, i1, j0, j1 = self.region
+        _, i0, i1, j0, j1 = self.window
         return (i1 - i0) * (j1 - j0)
 
     @property
     def global_tiles(self) -> list[Tile]:
         """Predicted tiles in rank order: the window, row-major."""
-        face, i0, i1, j0, j1 = self.region
+        face, i0, i1, j0, j1 = self.window
         return [(face, i, j) for i in range(i0, i1) for j in range(j0, j1)]
 
     @property
     def boundary_tiles(self) -> list[Tile]:
         """The one-tile frame around the window, row-major."""
-        face, i0, i1, j0, j1 = self.region
+        face, i0, i1, j0, j1 = self.window
         return [
             (face, i, j)
             for i in range(i0 - 1, i1 + 1)
@@ -123,16 +124,16 @@ class RegionalTileTopology(TileTopology):
             if not (i0 <= i < i1 and j0 <= j < j1)
         ]
 
-    def region_pixel_box(self) -> Region:
+    def window_pixel_box(self) -> Window:
         """``(face, r0, r1, c0, c1)``: the window in pixels (half-open)."""
-        face, i0, i1, j0, j1 = self.region
+        face, i0, i1, j0, j1 = self.window
         ts = self.tile_size
         return face, i0 * ts, i1 * ts, j0 * ts, j1 * ts
 
-    def outer_pixel_box(self) -> Region:
-        """``(face, r0, r1, c0, c1)``: the window and its boundary tiles in pixels
+    def outer_pixel_box(self) -> Window:
+        """The window plus its boundary tiles, ``(face, r0, r1, c0, c1)`` in pixels
         (half-open)."""
-        face, r0, r1, c0, c1 = self.region_pixel_box()
+        face, r0, r1, c0, c1 = self.window_pixel_box()
         ts = self.tile_size
         return face, r0 - ts, r1 + ts, c0 - ts, c1 + ts
 
@@ -143,7 +144,7 @@ class RegionalTileTopology(TileTopology):
         return x[..., face, r0:r1, c0:c1].clone()
 
     def _tile_offsets(self, tiles: list[Tile], origin: tuple[int, int]):
-        face = self.region[0]
+        face = self.window[0]
         ts = self.tile_size
         for tile in tiles:
             f, ti, tj = tile

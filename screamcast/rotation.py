@@ -17,8 +17,8 @@
 A rotation ``R`` (3x3, applied to unit vectors) moves native grid point ``k`` at ``x_k``
 to ``R x_k``. The rotated grid keeps the native index order (faces, tiles and the flat
 ``ncol`` order are unchanged); only each point's true position moves. The one rotation
-used here puts the centre of ``WINDOW_FACE`` on a chosen ``(LAT, LON)`` with north still
-north there (``center_rotation``), so a window centred on that face is centred on the
+used here puts the center of ``WINDOW_FACE`` on a chosen ``(LAT, LON)`` with north still
+north there (``center_rotation``), so a window centered on that face is centered on the
 point and never meets a face edge.
 
 A store built on the rotated grid (``scripts/ace/build_stores.py --center``) holds the
@@ -118,49 +118,49 @@ def axis_rotation(axis: np.ndarray, angle_deg: float) -> np.ndarray:
     return np.eye(3) + np.sin(t) * k + (1.0 - np.cos(t)) * (k @ k)
 
 
-def face_centre(lat_deg: np.ndarray, lon_deg: np.ndarray, face: int) -> np.ndarray:
+def face_center(lat_deg: np.ndarray, lon_deg: np.ndarray, face: int) -> np.ndarray:
     """Unit vector of the normalised mean position of ``face``'s points, the flat
-    ``ncol`` grid being six contiguous faces (the mean lies on the face centre by
+    ``ncol`` grid being six contiguous faces (the mean lies on the face center by
     symmetry)."""
     per_face = lat_deg.size // 6
     s = slice(face * per_face, (face + 1) * per_face)
-    centre = latlon_to_xyz(lat_deg[s], lon_deg[s]).sum(axis=0)
-    return centre / np.linalg.norm(centre)
+    center = latlon_to_xyz(lat_deg[s], lon_deg[s]).sum(axis=0)
+    return center / np.linalg.norm(center)
 
 
-def center_rotation(centre: np.ndarray, lat0: float, lon0: float) -> np.ndarray:
-    """The rotation that takes the equatorial face centre ``centre`` (unit vector) to
-    ``(lat0, lon0)`` with north still north there: a turn about the polar axis puts the
-    centre on meridian ``lon0``, then a tilt about the local east moves it along that
-    meridian to ``lat0``."""
+def center_rotation(center_xyz: np.ndarray, lat0: float, lon0: float) -> np.ndarray:
+    """The rotation that takes the equatorial face center ``center_xyz`` (unit
+    vector) to ``(lat0, lon0)`` with north still north there: a turn about the polar
+    axis puts the center on meridian ``lon0``, then a tilt about the local east moves
+    it along that meridian to ``lat0``."""
     if abs(lat0) > 90.0:
-        raise ValueError(f"centre latitude {lat0} is outside [-90, 90]")
-    lat_c, lon_c = (float(v) for v in xyz_to_latlon(centre, signed_lon=True))
+        raise ValueError(f"center latitude {lat0} is outside [-90, 90]")
+    lat_c, lon_c = (float(v) for v in xyz_to_latlon(center_xyz, signed_lon=True))
     if abs(lat_c) >= 45.0:
-        raise ValueError(f"face centre at latitude {lat_c} is not equatorial")
+        raise ValueError(f"face center at latitude {lat_c} is not equatorial")
     shift = (lon0 - lon_c + 180.0) % 360.0 - 180.0
     spin = axis_rotation(np.array([0.0, 0.0, 1.0]), shift)
-    # local east at the face centre once it sits on lon0; a right-handed turn about east
-    # moves the centre south, so tilt by minus the latitude change. The tilt moves along
+    # local east at the face center once it sits on lon0; a right-handed turn about east
+    # moves the center south, so tilt by minus the latitude change. The tilt moves along
     # the meridian, so north there stays north.
     east = np.array([-np.sin(np.radians(lon0)), np.cos(np.radians(lon0)), 0.0])
     matrix = axis_rotation(east, -(lat0 - lat_c)) @ spin
     target = latlon_to_xyz(np.float64(lat0), np.float64(lon0))
-    moved = matrix @ centre
+    moved = matrix @ center_xyz
     miss = float(
         np.degrees(np.arctan2(np.linalg.norm(np.cross(moved, target)), moved @ target))
     )
     if miss > 1e-6:
-        raise ValueError(f"the face centre misses ({lat0}, {lon0}) by {miss} deg")
+        raise ValueError(f"the face center misses ({lat0}, {lon0}) by {miss} deg")
     return matrix
 
 
 def window_rotation(
     lat_deg: np.ndarray, lon_deg: np.ndarray, lat0: float, lon0: float
 ) -> np.ndarray:
-    """The rotation that puts the centre of ``WINDOW_FACE`` of the native grid
+    """The rotation that puts the center of ``WINDOW_FACE`` of the native grid
     (``lat_deg``, ``lon_deg``: flat ``ncol``, degrees) on ``(lat0, lon0)``."""
-    return center_rotation(face_centre(lat_deg, lon_deg, WINDOW_FACE), lat0, lon0)
+    return center_rotation(face_center(lat_deg, lon_deg, WINDOW_FACE), lat0, lon0)
 
 
 def parse_center(text: str) -> tuple[float, float]:

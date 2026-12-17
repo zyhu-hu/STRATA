@@ -39,9 +39,8 @@ and scales below the taper stay STRATA's own throughout.
   and a variable left out gets no increment at any level (`--replay-level-ramp` weights
   the levels of the ones kept). These seven are all of `strata_v1`'s inputs; `ps` and
   precipitation are diagnostics, outputs only, so they cannot be replayed. The choice
-  does not apply to a window's anchored boundary tiles, which are a boundary condition:
-  they follow
-  the driver in every input variable.
+  does not apply to a window's boundary tiles (the driver boundary), a boundary
+  condition: they follow the driver in every input variable.
 - An analysis at `t` needs a driver at `t` and `t + every/2` within the run. A 24 h run
   with drivers every 6 h to +24 h is replayed at +6, +12 and +18 h; the last 3 hours are
   a free forecast. Build drivers to +30 h and run 27 h or more (`--n-steps 162`) to
@@ -58,7 +57,7 @@ and scales below the taper stay STRATA's own throughout.
   default taper), so the low-passed increment is divided by the low-passed window
   indicator, `K*(m delta) / K*(m)`: a uniform difference is added whole up to the
   edge, and away from the edge the increment is the global one. The window's boundary
-  tiles are anchored to the same driver.
+  tiles follow the same driver.
 - `--replay-level-ramp PFULL,PZERO` (e.g. `800,900`) leaves the boundary layer to
   STRATA: the increment of each level is weighted 1 at reference pressures up to PFULL
   hPa, 0 from PZERO hPa down, linear between. The reference pressure is
@@ -100,7 +99,7 @@ with `w` and surface pressure (checked on 2026-11-24). The 2023 HRES files at 0.
 levels, no `w`) are not a source.
 
 A global run takes stores on the native grid (`--map`, the ERA5-to-ne1024pg2 map); a
-window takes stores on a grid rotated to the window's centre (`--center=LAT,LON`, see
+window takes stores on a grid rotated to the window's center (`--center=LAT,LON`, see
 [regional_window.md](regional_window.md#the-rotated-grid)). A replayed window over
 Hurricane Kirk:
 
@@ -118,12 +117,12 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
-  --region-tiles 4,4 --replay \
+  --window-tiles 4,4 --replay \
   ... (the other options of the README's command)
 ```
 
 For a global run build the stores with `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"`
-in place of `--center` and leave out `--region-tiles`.
+in place of `--center` and leave out `--window-tiles`.
 
 With neither `--ic-store` nor `--driver-stores`, the run starts from and is driven by
 the SCREAM run in `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours`: a replay toward

@@ -295,9 +295,9 @@ forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known af
 start, so a replay to them is a hindcast pulled toward the observed weather.
 
 A global run takes native-grid stores (`--map`), a regional window stores on a grid
-rotated to put its centre mid-face (`--center=LAT,LON`, see 2. below); every source
+rotated to put its center mid-face (`--center=LAT,LON`, see 2. below); every source
 builds both, so HRES analyses or ERA5 can drive a window too. For Hurricane Kirk, the
-HRES forecast of 2024-10-02 12 UTC to +24 h, for a window centred on 19.14 N 45 W:
+HRES forecast of 2024-10-02 12 UTC to +24 h, for a window centered on 19.14 N 45 W:
 
 ```bash
 python scripts/ace/build_stores.py \
@@ -316,8 +316,8 @@ earth2studio's cache, `EARTH2STUDIO_CACHE`.
 
 - **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3`. A 24 h run takes about 1 to
   1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
-- **Window**: `--region-tiles N,M` predicts only N x M tiles of 128 px (about 600 km
-  each) centred on the `--center` of the stores, N rows south to north and M columns
+- **Window**: `--window-tiles N,M` predicts only N x M tiles of 128 px (about 600 km
+  each) centered on the `--center` of the stores, N rows south to north and M columns
   west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The stores'
   grid is rotated so that the window sits in the middle of a cube face wherever it is.
   The window's edge is a one-tile frame of boundary tiles that follows the driver's
@@ -332,7 +332,7 @@ earth2studio's cache, `EARTH2STUDIO_CACHE`.
 - **Replay** (`--replay`): every 6 hours the scales above about 250 km are pulled to the
   driver and the scales below stay STRATA's. The difference between the driver and the
   run, averaged on 40 km blocks and low-passed on the sphere, is added over the 6 hours
-  centred on that time (an incremental analysis update). A 24 h run is replayed at +6,
+  centered on that time (an incremental analysis update). A 24 h run is replayed at +6,
   +12 and +18 h; run 27 h (`--n-steps 162`) to replay at +24 h too. Tuning:
   `--replay-every-hours` (6), `--replay-ell-half` (160, the scale where the increment is
   halved, about 250 km), `--replay-vars` (default all seven model inputs) and
@@ -340,8 +340,8 @@ earth2studio's cache, `EARTH2STUDIO_CACHE`.
 
 | | Globe | Window |
 |---|---|---|
-| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --region-tiles N,M` |
-| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --region-tiles N,M --replay` |
+| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --window-tiles N,M` |
+| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --window-tiles N,M --replay` |
 
 `IC` is the initial-condition store and `D...` the driver stores, in any order; with an
 HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included. A
@@ -359,7 +359,7 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
-  --region-tiles 4,4 --replay \
+  --window-tiles 4,4 --replay \
   --forecast-model screamcast --correction none --n-steps 144 --output-steps 6 \
   --tile-size 128 --halo-width 16 --halo-adjoint --no-halo-adjoint-cross-face \
   --tile-jitter 4 --tile-jitter-mode cycle16 --inference-batch-size 1 \

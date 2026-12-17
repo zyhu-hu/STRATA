@@ -12,12 +12,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Regional window rollout: the window's position and its anchored boundary.
+"""Regional window rollout: the window's position and its driver boundary.
 
 The toy grid is a real gnomonic equiangular cube with its halo extension, so the KNN
 halo copies intra-face points exactly as on ne1024pg2, in ne1024pg2's face layout
 (equatorial faces: rows north, columns east; face 5 the north pole). Windows are
-centred on face 3 (``--region-tiles``). The expectations are a closed-form blend of
+centered on face 3 (``--window-tiles``). The expectations are a closed-form blend of
 the drivers and equality with a global run.
 """
 
@@ -29,12 +29,12 @@ from screamcast.distributed_halo import (
     DistributedTileKNNHaloPadding_AllGather,
     TileTopology,
 )
-from screamcast.regional import AnchoredBoundary
+from screamcast.regional import DriverBoundary
 from screamcast.regional_topology import (
     WINDOW_FACE,
     RegionalTileTopology,
-    centred_region,
-    parse_region_tiles,
+    centered_window,
+    parse_window_tiles,
 )
 
 FACE, TILE, HALO, PAD = 192, 32, 4, 8  # 6 x 6 tiles per face
@@ -47,7 +47,7 @@ def size(request):
 
 
 def _cube_latlon(n: int, pad: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Gnomonic equiangular cube, cell centres, each face extended by ``pad`` cells."""
+    """Gnomonic equiangular cube, cell centers, each face extended by ``pad`` cells."""
     a = (np.arange(-pad, n + pad) + 0.5) * (np.pi / 2 / n) - np.pi / 4
     X, Y = np.meshgrid(np.tan(a), np.tan(a), indexing="ij")
     axes = [  # (normal, row direction, column direction) per face, as ne1024pg2
@@ -96,10 +96,11 @@ def _single_process(monkeypatch):
 
 
 def _topology(size: tuple[int, int] | None) -> TileTopology:
-    """The topology of an ``N x M``-tile window centred on face 3 (``None``: global)."""
+    """The topology of an ``N x M``-tile window centered on face 3 (``None``:
+    global)."""
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
     if size:
-        return RegionalTileTopology(**kw, region=centred_region(*size, FACE // TILE))
+        return RegionalTileTopology(**kw, window=centered_window(*size, FACE // TILE))
     return TileTopology(**kw)
 
 
@@ -125,26 +126,26 @@ def _tiles(field: torch.Tensor, tiles) -> torch.Tensor:
     ).unsqueeze(0)
 
 
-def test_region_tiles_centre_the_window_on_face_3():
-    assert parse_region_tiles("4,3") == (4, 3)
-    assert centred_region(4, 4, 6) == (WINDOW_FACE, 1, 5, 1, 5)
-    assert centred_region(2, 2, 6) == (WINDOW_FACE, 2, 4, 2, 4)  # exactly centred
+def test_window_tiles_center_the_window_on_face_3():
+    assert parse_window_tiles("4,3") == (4, 3)
+    assert centered_window(4, 4, 6) == (WINDOW_FACE, 1, 5, 1, 5)
+    assert centered_window(2, 2, 6) == (WINDOW_FACE, 2, 4, 2, 4)  # exactly centered
     # odd counts on an even face: half a tile toward the lower index
-    assert centred_region(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
-    assert centred_region(14, 14, 16) == (WINDOW_FACE, 1, 15, 1, 15)
+    assert centered_window(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
+    assert centered_window(14, 14, 16) == (WINDOW_FACE, 1, 15, 1, 15)
     for n, m in ((5, 4), (4, 5), (0, 2), (2, 0), (15, 1)):
         with pytest.raises(ValueError, match="must\\s+fit"):
-            centred_region(n, m, 6 if max(n, m) < 15 else 16)
+            centered_window(n, m, 6 if max(n, m) < 15 else 16)
     with pytest.raises(ValueError, match="N,M"):
-        parse_region_tiles("4")
+        parse_window_tiles("4")
 
 
-def test_the_centred_topology_parses_region_tiles():
+def test_the_centered_topology_parses_window_tiles():
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
-    topology = RegionalTileTopology.centred("3,1", **kw)
-    assert topology.region == centred_region(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
+    topology = RegionalTileTopology.centered("3,1", **kw)
+    assert topology.window == centered_window(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
     with pytest.raises(ValueError, match="N,M"):
-        RegionalTileTopology.centred("4", **kw)
+        RegionalTileTopology.centered("4", **kw)
 
 
 class _StencilModel:
@@ -175,14 +176,14 @@ def _boundary_slices(field, topo):
     return _tiles(field, topo.boundary_tiles)[0]
 
 
-def _anchored(size, ic, drivers, block):
-    """The anchored boundary with the IC and the drivers given as face-major fields."""
+def _driver_boundary(size, ic, drivers, smooth_px):
+    """The driver boundary with the IC and the drivers given as face-major fields."""
     topo = _topology(size)
-    boundary = AnchoredBoundary(
+    boundary = DriverBoundary(
         topology=topo,
         ic_box=topo.outer_box(ic),
         driver0=topo.outer_box(drivers[0.0]),
-        block=block,
+        smooth_px=smooth_px,
         device=torch.device("cpu"),
     )
     for h, field in drivers.items():
@@ -191,12 +192,12 @@ def _anchored(size, ic, drivers, block):
     return topo, boundary
 
 
-def test_anchored_boundary_blends_the_bracketing_drivers(size):
+def test_driver_boundary_blends_the_bracketing_drivers(size):
     """With drivers at 0, 6 and 12 h (added out of order), the boundary tiles at t are the IC plus
     the change to the linear blend of the two drivers around t."""
     ic = _field(seed=1)
     d = {h: _field(seed=2 + k) for k, h in enumerate((0.0, 12.0, 6.0))}
-    topo, boundary = _anchored(size, ic, d, block=1)
+    topo, boundary = _driver_boundary(size, ic, d, smooth_px=1)
     for t, (a, b, w) in {
         3.0: (0.0, 6.0, 0.5),
         9.0: (6.0, 12.0, 0.5),
@@ -211,7 +212,7 @@ def test_anchored_boundary_blends_the_bracketing_drivers(size):
 
 
 def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
-    """Drivers taken from the global run itself, unsmoothed: the anchored boundary is the
+    """Drivers taken from the global run itself, unsmoothed: the driver boundary is the
     global state, so the window evolves exactly as the global run does."""
     g_topo, r_topo = _topology(None), _topology(size)
     g_halo, r_halo = _halo(g_topo, grid), _halo(r_topo, grid)
@@ -226,11 +227,11 @@ def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
     def box(tiles):
         return r_topo.outer_box(g_topo.gather_tiles_to_faces(tiles)[0])
 
-    boundary = AnchoredBoundary(
+    boundary = DriverBoundary(
         topology=r_topo,
         ic_box=box(states[0]),
         driver0=box(states[0]),
-        block=1,
+        smooth_px=1,
         device=torch.device("cpu"),
     )
     for h in range(1, 4):

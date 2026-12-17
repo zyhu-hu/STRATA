@@ -29,7 +29,7 @@ The state at the valid time ``init + lead`` comes from ``--source``:
 Each state goes through the steps of ``fast_ic`` and ``hres_ic``
 (``fast_ic.build_ic``) into ``<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr``,
 whose ``initial_time`` is the valid time. The lead-0 store is an initial condition
-(``--ic-store``); the stores of all leads are the drivers of an anchored regional window
+(``--ic-store``); the stores of all leads are the drivers of a regional window
 or of a replay (``--driver-stores``, see ``docs/regional_window.md`` and
 ``docs/replay.md``). All four sources are on the 0.25 deg 721x1440 grid, north to south
 from Greenwich::
@@ -40,13 +40,13 @@ from Greenwich::
         --scream-ref DIR --vert L128
 
 With ``--center=LAT,LON`` in place of ``--map`` the stores are on the rotated grid of a
-regional window (``screamcast.rotation``): the native grid turned so that the centre of
+regional window (``screamcast.rotation``): the native grid turned so that the center of
 its face 3 lies on (LAT, LON), north still north there. ``lat``/``lon`` are the true
 positions of the rotated points (``--latlon`` rotated), the fields are interpolated
 bilinearly from the 0.25 deg grid (no map file), ``phis``, ``sgh30`` and ``landfrac`` are
 the native arrays at the nearest native point, and ``coszr`` is computed at the true
 positions. The store attributes ``rotation_center`` and ``rotation_matrix`` record the
-rotation; ``run_screamcast_nudged.py --region-tiles`` reads it from the stores::
+rotation; ``run_screamcast_nudged.py --window-tiles`` reads it from the stores::
 
     python scripts/ace/build_stores.py \\
         --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \\
@@ -73,7 +73,7 @@ import torch
 from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
     ARCO_ERA5,
-    Era5,
+    PressureLevelState,
     _lower_priority,
     fetch_era5_arco,
     load_vert,
@@ -120,7 +120,7 @@ def parse_args() -> argparse.Namespace:
     grid.add_argument(
         "--center",
         metavar="LAT,LON",
-        help="stores on the grid rotated to put face 3's centre at LAT,LON (degrees), "
+        help="stores on the grid rotated to put face 3's center at LAT,LON (degrees), "
         "interpolated bilinearly instead of with a map; a negative LAT needs the '=' "
         "form: "
         "--center=-20,150",
@@ -163,7 +163,7 @@ def parse_args() -> argparse.Namespace:
 
 def fetch(
     source: str, init: np.datetime64, lead: int, valid: str, workers: int
-) -> tuple[Era5, str]:
+) -> tuple[PressureLevelState, str]:
     """The state of ``source`` at ``init + lead`` (= ``valid``) and its origin."""
     if source == "hres-forecast":
         origin = f"ECMWF HRES open data init {init} +{lead} h"

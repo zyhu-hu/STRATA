@@ -29,7 +29,7 @@ import scipy.special
 import torch
 
 from screamcast.distributed_halo import TileTopology
-from screamcast.regional_topology import RegionalTileTopology, centred_region
+from screamcast.regional_topology import RegionalTileTopology, centered_window
 from screamcast.replay import (
     Replay,
     ReplayStep,
@@ -66,12 +66,12 @@ def test_plan_covers_every_hour_once_with_analyses_where_a_driver_is(
         assert plan == [ReplayStep(StepKind.WINDOW, h) for h in range(1, n_hours + 1)]
 
 
-def _topology(world_size=1, rank=0, region=None) -> TileTopology:
+def _topology(world_size=1, rank=0, window=None) -> TileTopology:
     kw = dict(
         world_size=world_size, rank=rank, face_size=FACE, tile_size=TILE, halo_width=4
     )
-    if region:
-        return RegionalTileTopology(**kw, region=centred_region(*region, FACE // TILE))
+    if window:
+        return RegionalTileTopology(**kw, window=centered_window(*window, FACE // TILE))
     return TileTopology(**kw)
 
 
@@ -124,12 +124,12 @@ def test_uniform_offset_is_added_whole_over_the_window():
     topo = _topology()
     rep = _replay(topo, window_steps=36)
     state = _state()
-    target = state.copy()
-    target[0] += 2.0  # U_8
-    target[3] -= 1.0  # T_2m
-    target[4] += 5.0  # coszr: not replayed
+    driver = state.copy()
+    driver[0] += 2.0  # U_8
+    driver[3] -= 1.0  # T_2m
+    driver[4] += 5.0  # coszr: not replayed
     x = _local(topo, state)
-    rep.add_target(6, _local(topo, target))
+    rep.add_driver(6, _local(topo, driver))
     forcing, _ = rep.increment(x, 6)
     total = forcing * 36
     np.testing.assert_allclose(total[0, 0].numpy(), 2.0, atol=0.02)
@@ -142,10 +142,10 @@ def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m):
     topo = _topology()
     rep = _replay(topo, window_steps=1)
     state = _state()
-    target = state.copy()
+    driver = state.copy()
     y = _harmonic(ell, m)
-    target[1] += y  # U_9
-    rep.add_target(6, _local(topo, target))
+    driver[1] += y  # U_9
+    rep.add_driver(6, _local(topo, driver))
     forcing, _ = rep.increment(_local(topo, state), 6)
     gain = float(gaussian_gain(gaussian_lmax(ELL_HALF), ELL_HALF)[ell * ell])
     expect = _local(topo, (gain * y)[None])[0, 0].numpy()
@@ -155,16 +155,16 @@ def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m):
     assert np.abs(forcing[0, 0].numpy()).max() < 0.03 * np.abs(y).max()  # U_8 untouched
 
 
-@pytest.mark.parametrize("region", [None, (2, 1)])
-def test_two_ranks_get_the_single_rank_forcing(monkeypatch, region):
+@pytest.mark.parametrize("window", [None, (2, 1)])
+def test_two_ranks_get_the_single_rank_forcing(monkeypatch, window):
     """The analysis is a sum over blocks: each rank adds its own and the all-reduce
     completes it (also for the window indicator of a regional run). The two ranks run
     in threads; the all-reduce sums their tensors."""
     state = _state()
-    target = state + 0.5 * _harmonic(2, 1)[None] + 1.0
-    single = _topology(region=region)
+    driver = state + 0.5 * _harmonic(2, 1)[None] + 1.0
+    single = _topology(window=window)
     rep = _replay(single, window_steps=1)
-    rep.add_target(6, _local(single, target))
+    rep.add_driver(6, _local(single, driver))
     want, want_stats = rep.increment(_local(single, state), 6)
 
     barrier = threading.Barrier(2)
@@ -185,9 +185,9 @@ def test_two_ranks_get_the_single_rank_forcing(monkeypatch, region):
 
     def run(rank):
         who.rank = rank
-        topo = _topology(world_size=2, rank=rank, region=region)
+        topo = _topology(world_size=2, rank=rank, window=window)
         r = _replay(topo, window_steps=1)
-        r.add_target(6, _local(topo, target))
+        r.add_driver(6, _local(topo, driver))
         out[rank] = r.increment(_local(topo, state), 6)
 
     threads = [threading.Thread(target=run, args=(r,)) for r in (0, 1)]
@@ -206,19 +206,19 @@ def test_window_brings_a_uniform_offset_back_whole():
     """A regional run analyses its window's blocks only and divides by the low-passed
     window indicator. K*(m c) / K*(m) = c for a constant c: the whole offset everywhere
     in the window, edge included, and the logged low-passed rms is the offset too."""
-    topo = _topology(region=(2, 1))
+    topo = _topology(window=(2, 1))
     rep = _replay(topo, window_steps=1)
     state = _state()
-    target = state.copy()
-    target[0] += 4.0
-    target[3] -= 1.5
-    rep.add_target(6, _local(topo, target))
+    driver = state.copy()
+    driver[0] += 4.0
+    driver[3] -= 1.5
+    rep.add_driver(6, _local(topo, driver))
     forcing, stats = rep.increment(_local(topo, state), 6)
     np.testing.assert_allclose(forcing[0, 0].numpy(), 4.0, rtol=1e-4)
     np.testing.assert_allclose(forcing[0, 3].numpy(), -1.5, rtol=1e-4)
     np.testing.assert_allclose(stats["U_8"], (4.0, 4.0), rtol=1e-4)
     # a second analysis reuses the indicator
-    rep.add_target(12, _local(topo, target))
+    rep.add_driver(12, _local(topo, driver))
     again, _ = rep.increment(_local(topo, state), 12)
     torch.testing.assert_close(again, forcing, rtol=0, atol=0)
 

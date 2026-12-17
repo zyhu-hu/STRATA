@@ -61,7 +61,7 @@ from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
     RD,
     ChunkWriter,
-    Era5,
+    PressureLevelState,
     _check_grid,
     _lower_priority,
     build_ic,
@@ -129,7 +129,7 @@ def check_wb2_init(init: np.datetime64) -> None:
         )
 
 
-def fetch_hres_t0(timestamp: str, url: str, workers: int) -> Era5:
+def fetch_hres_t0(timestamp: str, url: str, workers: int) -> PressureLevelState:
     """One HRES analysis time in fast_ic's ERA5 layout (north to south, increasing pressure)."""
     root = zarr.open_group(url, mode="r", zarr_format=2)
     if np.datetime64(timestamp, "s") != np.datetime64(timestamp, "h"):
@@ -140,7 +140,9 @@ def fetch_hres_t0(timestamp: str, url: str, workers: int) -> Era5:
     return _wb2_state(root, (idx,), ("time",), url, workers)
 
 
-def fetch_hres_forecast(init: str, lead: int, url: str, workers: int) -> Era5:
+def fetch_hres_forecast(
+    init: str, lead: int, url: str, workers: int
+) -> PressureLevelState:
     """The ``lead``-hour state of the HRES forecast from ``init`` in WeatherBench2's
     ``hres`` store, as ``fetch_hres_t0`` gives an analysis."""
     root = zarr.open_group(url, mode="r", zarr_format=2)
@@ -171,8 +173,9 @@ def _time_index(root: zarr.Group, timestamp: str) -> int | None:
 
 def _wb2_state(
     root: zarr.Group, index: tuple, leading: tuple[str, ...], url: str, workers: int
-) -> Era5:
-    """Era5 of the WeatherBench2 fields at ``index`` along the ``leading`` dimensions."""
+) -> PressureLevelState:
+    """``PressureLevelState`` of the WeatherBench2 fields at ``index`` along the
+    ``leading`` dimensions."""
     lat = np.asarray(root["latitude"][:])
     lon = np.asarray(root["longitude"][:])
     plev_hpa = np.asarray(root["level"][:])
@@ -205,7 +208,7 @@ def _wb2_state(
     phis = surface_geopotential(
         flip["geopotential"], flip["temperature"][-1], plev_pa, ps
     )
-    return Era5(
+    return PressureLevelState(
         atm={key: flip[name] for key, name in HRES_ATM.items()},
         sfc={"ps": ps, "phis": phis, "T_2m": flip["2m_temperature"]},
         plev_pa=plev_pa,

@@ -30,7 +30,7 @@ from screamcast.rotation import (
     rotation_attrs,
 )
 
-CENTRES = [(19.1417, -45.0), (-35.0, 150.0), (60.0, 179.5), (0.0, -90.0), (84.0, 10.0)]
+CENTERS = [(19.1417, -45.0), (-35.0, 150.0), (60.0, 179.5), (0.0, -90.0), (84.0, 10.0)]
 
 
 def _xyz(lat_deg, lon_deg):
@@ -47,22 +47,22 @@ def _north(lat_deg, lon_deg):
     )
 
 
-# face centres: face 3 of ne1024pg2 sits on (0, -90); also one slightly off, as the mean
+# face centers: face 3 of ne1024pg2 sits on (0, -90); also one slightly off, as the mean
 # of a real face's points may be
-FACE_CENTRES = [(0.0, -90.0), (0.31, -89.6)]
+FACE_CENTERS = [(0.0, -90.0), (0.31, -89.6)]
 
 
-@pytest.mark.parametrize("native", FACE_CENTRES)
-@pytest.mark.parametrize("lat0, lon0", CENTRES)
-def test_the_rotation_is_proper_and_puts_the_centre_there_with_north_up(
+@pytest.mark.parametrize("native", FACE_CENTERS)
+@pytest.mark.parametrize("lat0, lon0", CENTERS)
+def test_the_rotation_is_proper_and_puts_the_center_there_with_north_up(
     native, lat0, lon0
 ):
-    centre = _xyz(*native)
-    R = center_rotation(centre, lat0, lon0)
+    center = _xyz(*native)
+    R = center_rotation(center, lat0, lon0)
     np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-14)
     assert np.linalg.det(R) == pytest.approx(1.0, abs=1e-14)
-    np.testing.assert_allclose(R @ centre, _xyz(lat0, lon0), atol=1e-12)
-    # the local north at the face centre goes to the local north at (lat0, lon0)
+    np.testing.assert_allclose(R @ center, _xyz(lat0, lon0), atol=1e-12)
+    # the local north at the face center goes to the local north at (lat0, lon0)
     np.testing.assert_allclose(R @ _north(*native), _north(lat0, lon0), atol=1e-12)
 
 

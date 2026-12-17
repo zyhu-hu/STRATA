@@ -21,7 +21,7 @@ is compared with the driver on 8 x 8-pixel blocks (about 40 km):
 
 The increment is low-passed on the sphere (Gaussian spherical-harmonic taper, gain 1/2
 at degree ``ell_half``; 160 is about 250 km wavelength) and added in equal parts after
-every step of the window centred on t: the run is rewound to t - every/2 and run again
+every step of the window centered on t: the run is rewound to t - every/2 and run again
 to t + every/2. Half of the increment is in by t; spreading it over the window keeps the
 model from a shock. Scales below the taper are STRATA's own throughout.
 
@@ -90,7 +90,8 @@ def replay_plan(n_hours: int, every: int, driver_hours: set[int]) -> list[Replay
     """Schedule of an ``n_hours`` run replayed every ``every`` hours.
 
     Analyses fall at the multiples of ``every`` that have a driver state and whose
-    centred window ends by ``n_hours``. Hours after the last window are a free forecast.
+    centered window ends by ``n_hours``. Hours after the last window are a free
+    forecast.
     """
     if every <= 0 or every % 2:
         raise ValueError(
@@ -181,8 +182,8 @@ def block_cells(
     lat: np.ndarray, lon: np.ndarray, area: np.ndarray, k: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Colatitude, longitude (radians) and area of the k x k blocks of a ``(..., n, n)``
-    grid in degrees: centres are the normalised mean unit vector of each block, areas the
-    block sums."""
+    grid in degrees: centers are the normalised mean unit vector of each block, areas
+    the block sums."""
     la = np.deg2rad(np.asarray(lat, np.float64))
     lo = np.deg2rad(np.asarray(lon, np.float64))
     xyz = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1)
@@ -207,11 +208,11 @@ class Replay(torch.nn.Module):
     with driver states at ``driver_hours``, ``analyses`` its analysis hours (a schedule
     without one is refused), and ``run`` executes it. ``lat_face``, ``lon_face``
     (degrees) and ``area_face`` (steradians) are the ``(6, n, n)`` grid. Driver states
-    are added with ``add_target`` as this rank's interior tiles; ``increment`` returns
-    the forcing added after each step of the window centred on an analysis. With
-    ``omega_lmax > 0`` (the run's omega high-pass) the omega increment keeps no degree
-    the high-pass removes. A regional run divides the low-passed increment by the
-    low-passed window indicator, computed once at the first analysis. ``level_ramp``
+    are added with ``add_driver`` as this rank's interior tiles; ``increment`` returns
+    the forcing added after each step of the window centered on an analysis.
+    With ``omega_lmax > 0`` (the run's omega high-pass) the omega increment keeps no
+    degree the high-pass removes. A regional run divides the low-passed increment by
+    the low-passed window indicator, computed once at the first analysis. ``level_ramp``
     (PFULL, PZERO in hPa) scales the increment of each 3D channel by its level's
     ``level_ramp_weights`` from ``hyam`` and ``hybm`` (kept as ``level_weights``, None
     without a ramp); surface channels are not scaled.
@@ -263,7 +264,7 @@ class Replay(torch.nn.Module):
         self.ell_half = float(ell_half)
         self.lmax = gaussian_lmax(ell_half)
         self.window_steps = int(window_steps)
-        self.targets: dict[int, torch.Tensor] = {}
+        self.drivers: dict[int, torch.Tensor] = {}
 
         def local(a: np.ndarray) -> torch.Tensor:  # (6, n, n) -> (tiles, ts, ts)
             return topology.faces_to_local_tiles(
@@ -320,13 +321,13 @@ class Replay(torch.nn.Module):
         """``(C, tiles, ts, ts)`` -> ``(C, blocks)`` block means, float64."""
         return block_mean(tiles.double(), self.block).reshape(tiles.shape[0], -1)
 
-    def add_target(self, hour: int, local_tiles: torch.Tensor) -> None:
+    def add_driver(self, hour: int, local_tiles: torch.Tensor) -> None:
         """Driver state at ``+hour`` as this rank's ``(1, C_in, tiles, ts, ts)`` tiles."""
         sel = local_tiles[0, self.channel_index.to(local_tiles.device)]
         blocks = self._blocks(sel).to(self.gain.device)
         if not torch.isfinite(blocks).all():
             raise ValueError(f"replay driver at +{hour} h has non-finite values")
-        self.targets[hour] = blocks
+        self.drivers[hour] = blocks
 
     def _all_reduce(self, t: torch.Tensor) -> torch.Tensor:
         if torch.distributed.is_available() and torch.distributed.is_initialized():
@@ -355,10 +356,10 @@ class Replay(torch.nn.Module):
 
     @torch.no_grad()
     def increment(self, x: torch.Tensor, hour: int) -> tuple[torch.Tensor, dict]:
-        """Forcing ``(1, C_in, tiles, ts, ts)`` added after each step of the window centred
-        on ``+hour``, and ``{channel: (rms of the block increment, rms low-passed)}``.
-        Collective: every rank calls it."""
-        delta = self.targets[hour] - self._blocks(x[0, self.channel_index])
+        """Forcing ``(1, C_in, tiles, ts, ts)`` added after each step of the window
+        centered on ``+hour``, and ``{channel: (rms of the block increment, rms
+        low-passed)}``. Collective: every rank calls it."""
+        delta = self.drivers[hour] - self._blocks(x[0, self.channel_index])
         coeffs = sh_analysis(
             delta, self.colat_block, self.lon_block, self.area_block, self.lmax
         )

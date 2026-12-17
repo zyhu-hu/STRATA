@@ -493,8 +493,8 @@ class FaceZarrWriteStep:
             )
 
         if isinstance(self.topology, RegionalTileTopology):
-            # regional: (b, c_owned, H, W) box of the window (see _write_region)
-            _, r0, r1, c0, c1 = self.topology.region_pixel_box()
+            # regional: (b, c_owned, H, W) box of the window (see _write_window)
+            _, r0, r1, c0, c1 = self.topology.window_pixel_box()
             return self.topology.tiles_to_box(
                 owned_tiles, self.topology.global_tiles, (r0, c0), (r1 - r0, c1 - c0)
             )
@@ -532,7 +532,7 @@ class FaceZarrWriteStep:
     ) -> None:
         faces_np = faces.detach().cpu().numpy().astype(np.float32)
         if isinstance(self.topology, RegionalTileTopology):
-            self._write_region(time_index, step_index, faces_np)
+            self._write_window(time_index, step_index, faces_np)
             return
         for base_name, entries in self.local_grouped_variables.items():
             channel_indices = [ci for _, ci in entries]
@@ -545,10 +545,10 @@ class FaceZarrWriteStep:
                     channel_indices
                 ]
 
-    def _write_region(self, time_index: int, step_index: int, box: np.ndarray) -> None:
+    def _write_window(self, time_index: int, step_index: int, box: np.ndarray) -> None:
         """Write the ``(c_owned, H, W)`` window box of a regional run in place; the
         rest of the store keeps its fill value (NaN)."""
-        face, r0, r1, c0, c1 = self.topology.region_pixel_box()
+        face, r0, r1, c0, c1 = self.topology.window_pixel_box()
         for base_name, entries in self.local_grouped_variables.items():
             channel_indices = [ci for _, ci in entries]
             if entries[0][0] is None:

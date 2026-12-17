@@ -28,7 +28,7 @@ import zarr
 
 from screamcast.initial_conditions.fast_ic import (
     ChunkWriter,
-    Era5,
+    PressureLevelState,
     build_ic,
     load_map,
     log,
@@ -109,7 +109,7 @@ def rotated_grid(
     nlat: int,
     nlon: int,
 ) -> TargetGrid:
-    """The grid rotated to put face 3's centre on ``center`` (lat, lon in degrees),
+    """The grid rotated to put face 3's center on ``center`` (lat, lon in degrees),
     fields interpolated bilinearly from the ``nlat`` x ``nlon`` grid, statics from the
     nearest native point (``screamcast.rotation``)."""
     statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
@@ -135,7 +135,7 @@ def rotated_grid(
 
 def write_store(
     out: str,
-    state: Era5,
+    state: PressureLevelState,
     valid: str,
     grid: TargetGrid,
     vert: dict[str, np.ndarray],

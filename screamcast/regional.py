@@ -17,7 +17,7 @@
 A regional run predicts only the tiles of a ``RegionalTileTopology``: a rectangle of
 tiles inside one cube face. The halo of the tiles at the window edge reads the
 *boundary tiles*, the one-tile frame around the window on the same face. Their values
-come from ``AnchoredBoundary``: the initial state plus the change of a driver since the
+come from ``DriverBoundary``: the initial state plus the change of a driver since the
 start, ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of
 states on the SCREAM grid at known valid times (for example ECMWF HRES forecasts built
 with ``scripts/ace/build_stores.py``); ``smooth`` is an ``n x n`` block
@@ -37,8 +37,9 @@ from screamcast.regional_topology import RegionalTileTopology
 
 
 def smooth(box: torch.Tensor, n: int) -> torch.Tensor:
-    """``n x n`` block means of ``(..., H, W)`` upsampled back bilinearly (cell-centred,
-    edges clamped). ``n = 1`` returns ``box``. A constant stays constant."""
+    """``n x n`` block means of ``(..., H, W)`` upsampled back bilinearly
+    (cell-centered, edges clamped). ``n = 1`` returns ``box``. A constant stays
+    constant."""
     if n == 1:
         return box
     H, W = box.shape[-2:]
@@ -50,13 +51,15 @@ def smooth(box: torch.Tensor, n: int) -> torch.Tensor:
     return fine.to(box.dtype).reshape(*lead, H, W)
 
 
-class AnchoredBoundary:
-    """Boundary-tile values anchored at the initial state: ``IC + (smooth(D(t)) - smooth(D(t0)))``.
+class DriverBoundary:
+    """Boundary-tile values from the driver: the initial state plus the driver's
+    large-scale change since the start, ``IC + (smooth(D(t)) - smooth(D(t0)))``.
 
     ``ic_box``, ``driver0`` and every driver given to ``add`` are ``(C, H, W)`` boxes of
     the window and its boundary tiles (``RegionalTileTopology.outer_box``), in the model's input
     channel order. ``driver0`` is the driver at the initial time; ``add(h, box)`` adds
-    the driver ``h`` hours later. ``time_h`` (set by the caller before each step)
+    the driver ``h`` hours later. ``smooth_px`` is the ``n`` of ``smooth``
+    (``--boundary-smooth-px``). ``time_h`` (set by the caller before each step)
     selects the linear-in-time blend of the two driver states around it. Calls
     need every channel at once (``--halo-channel-chunk 0``).
     """
@@ -67,7 +70,7 @@ class AnchoredBoundary:
         topology: RegionalTileTopology,
         ic_box: torch.Tensor,
         driver0: torch.Tensor,
-        block: int,
+        smooth_px: int,
         device: torch.device,
         channel_chunk: int = 16,
     ) -> None:
@@ -79,7 +82,7 @@ class AnchoredBoundary:
                 f"IC box {tuple(ic_box.shape)} is not the {self.shape} window and boundary"
             )
         self.topology = topology
-        self.block = int(block)
+        self.smooth_px = int(smooth_px)
         self.device = device
         self.channel_chunk = int(channel_chunk)
         self.hours: list[float] = []
@@ -102,7 +105,7 @@ class AnchoredBoundary:
         return torch.cat(
             [
                 topo.box_to_tiles(
-                    smooth(box[c : c + self.channel_chunk], self.block),
+                    smooth(box[c : c + self.channel_chunk], self.smooth_px),
                     topo.boundary_tiles,
                     self.origin,
                 )
@@ -138,7 +141,7 @@ class AnchoredBoundary:
         lead = gathered.shape[:-3]
         if lead[-1] != values.shape[0]:
             raise ValueError(
-                "the anchored boundary needs every input channel in one halo call "
+                "the driver boundary needs every input channel in one halo call "
                 "(run with --halo-channel-chunk 0)"
             )
         return values.expand(*lead, *values.shape[-3:])

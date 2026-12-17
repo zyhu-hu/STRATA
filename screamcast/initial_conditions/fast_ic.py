@@ -134,7 +134,7 @@ PHIS_THRESHOLD = 1e-3
 QV_MIN = 1.0e-9
 T_LAPSE_PER_PA = 6.5e-4
 
-# Era5 key -> ARCO ERA5 variable
+# PressureLevelState key -> ARCO ERA5 variable
 ATM_FIELDS = {
     "T_mid": "temperature",
     "qv": "specific_humidity",
@@ -157,8 +157,9 @@ def log(msg: str) -> None:
 
 
 @dataclass
-class Era5:
-    """One ERA5 time on the 0.25 deg grid, north to south from Greenwich.
+class PressureLevelState:
+    """One time of a pressure-level source (ERA5, HRES analysis or HRES forecast) on
+    the 0.25 deg grid, north to south from Greenwich.
 
     ``atm`` fields are (nlev, nlat, nlon) with pressure increasing along nlev;
     ``sfc`` fields are (nlat, nlon); ``plev_pa`` is (nlev,) in Pa.
@@ -202,7 +203,7 @@ def check_store_layout(
             raise SystemExit(f"{url}: {name} dimensions are {got}, expected {dims}")
 
 
-def fetch_era5_arco(timestamp: str, era5_zarr: str, workers: int) -> Era5:
+def fetch_era5_arco(timestamp: str, era5_zarr: str, workers: int) -> PressureLevelState:
     """Read one hourly ERA5 time from the ARCO Zarr store with parallel requests."""
     root = zarr.open_group(era5_zarr, mode="r")
     hours = int(
@@ -240,7 +241,7 @@ def fetch_era5_arco(timestamp: str, era5_zarr: str, workers: int) -> Era5:
                 pool.map(lambda n: np.asarray(root[n][idx], dtype=np.float32), names),
             )
         )
-    return Era5(
+    return PressureLevelState(
         atm={key: data[arco] for key, arco in ATM_FIELDS.items()},
         sfc={key: data[arco] for key, arco in SFC_FIELDS.items()},
         plev_pa=plev_hpa.astype(np.float64) * 100.0,
@@ -420,7 +421,7 @@ def potential_temperature(t: torch.Tensor, p: torch.Tensor, p0: float):
 
 
 def build_ic(
-    era5: Era5,
+    era5: PressureLevelState,
     remap: Callable[[torch.Tensor], torch.Tensor],
     phis_dst: torch.Tensor,
     vert: dict[str, np.ndarray],

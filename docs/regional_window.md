@@ -8,7 +8,7 @@ STRATA runs freely: nothing nudges it.
 
 A window always lies in the middle of one cube face. To put it where the weather is,
 the whole cubed sphere is rotated first: the initial condition and the drivers are
-built on a grid turned so that the centre of face 3 sits on the window's centre, with
+built on a grid turned so that the center of face 3 sits on the window's center, with
 north still north there. The window then never meets a face edge or a cube corner,
 wherever it is on the globe.
 
@@ -28,12 +28,12 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
-  --region-tiles 8,8 \
+  --window-tiles 8,8 \
   ... (the other options of the README's command)
 ```
 
-`--center=LAT,LON` is the window's centre (write a negative latitude with `=`:
-`--center=-20,150`); `--region-tiles N,M` is its size. Without `--replay` STRATA runs
+`--center=LAT,LON` is the window's center (write a negative latitude with `=`:
+`--center=-20,150`); `--window-tiles N,M` is its size. Without `--replay` STRATA runs
 freely inside; with it the window's large scales are also replayed to the driver
 ([replay.md](replay.md)). The README's
 [Forecasts from ERA5 or ECMWF HRES](../README.md#forecasts-from-era5-or-ecmwf-hres) has
@@ -41,24 +41,24 @@ the full command.
 
 ## The window
 
-`--region-tiles N,M` predicts N rows (south to north) by M columns (west to east) of
-tiles of `--tile-size` pixels around the centre of face 3. A face is 2,048 x 2,048
+`--window-tiles N,M` predicts N rows (south to north) by M columns (west to east) of
+tiles of `--tile-size` pixels around the center of face 3. A face is 2,048 x 2,048
 pixels of about 5 km, so a tile of 128 px is about 600 km and a face has 16 x 16
 tiles. The window and its boundary tiles must fit in the face: N and M run from 1 to 14
 at `--tile-size 128`. The first row is `(16 - N) // 2`, the first column likewise, so an
-even count is centred exactly; with an odd count the window sits half a tile south of
-the centre (rows) or west of it (columns). The number of tiles, N x M, must be a
+even count is centered exactly; with an odd count the window sits half a tile south of
+the center (rows) or west of it (columns). The number of tiles, N x M, must be a
 multiple of the number of GPUs.
 
-On the rotated grid the window's rows run north and its columns east at the centre;
-away from the centre they turn, as on any cube face. The window's size on the ground
+On the rotated grid the window's rows run north and its columns east at the center;
+away from the center they turn, as on any cube face. The window's size on the ground
 does not depend on where it is.
 
 ## The rotated grid
 
 `build_stores.py --center=LAT,LON` (`screamcast/rotation.py`) builds the
 stores on the native ne1024pg2 grid turned by one rotation: the turn about the polar
-axis that puts the centre of face 3 on longitude LON, then the tilt along that meridian
+axis that puts the center of face 3 on longitude LON, then the tilt along that meridian
 that puts it on latitude LAT. Every grid point keeps its index (faces, tiles and the
 flat `ncol` order are unchanged); only its true position moves. In the stores:
 
@@ -76,13 +76,13 @@ The runner reads the rotation from `--ic-store` and rotates the padded grid of
 `--grid-tgt` the same way before anything uses it: the model's static fields and
 `coszr`, the halo interpolation, the replay's analysis and the output. Every
 `--driver-stores` store must carry the same rotation, or the run stops at start-up. A
-rotated store needs `--region-tiles`: a global run reads the native grid. Native stores
+rotated store needs `--window-tiles`: a global run reads the native grid. Native stores
 (built with `--map`, and every store of `fast_ic` and `hres_ic`) are the identity
-rotation: their window sits at the centre of the native face 3, 0 N 90 W.
+rotation: their window sits at the center of the native face 3, 0 N 90 W.
 
 The output store keeps the global layout of the rotated grid: cells outside the window
 are NaN, and its `lat`/`lon` are the true positions of each point, so plots need no
-un-rotation. Its attributes carry `region_tiles`, `region` (face, rows and columns of
+un-rotation. Its attributes carry `window_tiles`, `window` (face, rows and columns of
 the window) and the rotation.
 
 ## The boundary
@@ -112,10 +112,10 @@ since the start:
 Inside the window STRATA runs freely unless `--replay` is set: then the window's large
 scales are also replayed to the same driver every 6 hours ([replay.md](replay.md)).
 
-The boundary tiles need every input channel in one halo call, so `--region-tiles` sets
+The boundary tiles need every input channel in one halo call, so `--window-tiles` sets
 `--halo-channel-chunk 0`. The omega spherical-harmonic high-pass (`--sht-omega-lmax`) is
 a global operator and is switched off. `--pressure-levels` output is not supported yet.
-Regional averages are off by default with `--region-tiles`: a window often misses a
+Regional averages are off by default with `--window-tiles`: a window often misses a
 whole region (a window equatorward of `--tropics-lat-deg`, default 23.5, has no
 extratropics), and the averager refuses an empty region at start-up.
 `--regional-averages` turns them on for a window that covers every region; they are
