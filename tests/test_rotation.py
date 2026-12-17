@@ -12,7 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""``screamcast.rotation``: the window rotation, bilinear weights and nearest statics.
+"""``screamcast.rotation``: the window rotation, the stores' rotation, the rotated SCRIP
+grid, bilinear weights and nearest statics.
 
 Expectations are closed forms written here (unit vectors and local north from lat/lon,
 great-circle distances, linear fields), scipy's bilinear interpolation, and a
@@ -24,6 +25,7 @@ import numpy as np
 import pytest
 import scipy.interpolate
 import torch
+import zarr
 
 from screamcast.regional_topology import WINDOW_FACE
 from screamcast.rotation import (
@@ -32,9 +34,11 @@ from screamcast.rotation import (
     load_rotated_latlon,
     nearest_values,
     rotate_latlon,
+    rotated_scrip_lonlat,
     rotation_attrs,
     rotation_matrix,
     rotation_of,
+    stores_rotation,
     window_rotation,
 )
 
@@ -165,6 +169,71 @@ def test_rotation_attributes_round_trip_and_native_is_the_identity():
     np.testing.assert_array_equal(rotation_matrix({}), np.eye(3))
     with pytest.raises(ValueError, match="needs all"):
         rotation_of({"rotation_center": [1.0, 2.0]})
+
+
+# ---------------------------------------------------------------- stores of a run
+
+KIRK = (19.1417, -45.0)
+IOTA = (13.5, -82.0)
+
+
+def _store(tmp_path, name, center=None) -> str:
+    """An empty consolidated store with the attributes of one on the grid rotated to
+    ``center`` (``None``: native)."""
+    path = str(tmp_path / f"{name}.zarr")
+    root = zarr.open_group(path, mode="w", zarr_format=3)
+    root.attrs["grid"] = "ne1024pg2"
+    if center is not None:
+        root.attrs.update(
+            rotation_attrs(center, center_rotation(_xyz(0.0, -90.0), *center))
+        )
+    zarr.consolidate_metadata(path)
+    return path
+
+
+def test_stores_on_one_grid_give_its_rotation(tmp_path):
+    stores = [_store(tmp_path, f"k{h}", KIRK) for h in (0, 6, 12)]
+    assert stores_rotation(stores)["rotation_center"] == list(KIRK)
+    native = [_store(tmp_path, f"n{h}") for h in (0, 6)]
+    assert stores_rotation(native) == {}
+    assert stores_rotation([]) == {}
+
+
+@pytest.mark.parametrize("first, second", [(KIRK, IOTA), (KIRK, None), (None, KIRK)])
+def test_a_store_on_another_grid_is_refused(tmp_path, first, second):
+    stores = [
+        _store(tmp_path, "ic", first),
+        _store(tmp_path, "d0", first),
+        _store(tmp_path, "d6", second),
+    ]
+    with pytest.raises(ValueError, match="d6.zarr is on another grid"):
+        stores_rotation(stores)
+
+
+def test_the_rotated_scrip_grid_holds_the_true_positions(tmp_path):
+    rng = np.random.default_rng(0)
+    lat = np.degrees(np.arcsin(rng.uniform(-0.99, 0.99, 64)))
+    lon = rng.uniform(0.5, 359.5, 64)
+    path = str(tmp_path / "scrip.nc")
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("grid_size", lat.size)
+        for name, values in (("grid_center_lat", lat), ("grid_center_lon", lon)):
+            var = ds.createVariable(name, "f8", ("grid_size",))
+            var[:] = values
+            var.units = "degrees"
+    # the native grid ({}) gives the file's values as float32 (the runner's
+    # load_scrip_lonlat)
+    same = rotated_scrip_lonlat(path, {})
+    np.testing.assert_array_equal(same["lat"], lat.astype(np.float32))
+    np.testing.assert_array_equal(same["lon"], lon.astype(np.float32))
+    R = center_rotation(_xyz(0.0, -90.0), *KIRK)
+    got = rotated_scrip_lonlat(path, rotation_attrs(KIRK, R))
+    assert got["lat"].dtype == np.float32
+    np.testing.assert_allclose(
+        _xyz(got["lat"].astype(float), got["lon"].astype(float)),
+        _xyz(lat, lon) @ R.T,
+        atol=1e-6,
+    )
 
 
 # ---------------------------------------------------------------- bilinear remap

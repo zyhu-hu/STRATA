@@ -70,10 +70,7 @@ from scipy.signal.windows import kaiser_bessel_derived
 
 import data_catalog
 from screamcast.cubesphere_transforms import faces_to_unstructured
-from screamcast.dali_ext_src import (
-    open_consolidated_zarr_group,
-    unstructured_to_6faces,
-)
+from screamcast.dali_ext_src import unstructured_to_6faces
 from screamcast.distributed_halo import (
     DistributedTileKNNHaloPadding_AllGather,
     NormalizedHaloAdjoint,
@@ -98,7 +95,7 @@ from screamcast.regional_averages import (
 )
 from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import Replay
-from screamcast.rotation import rotate_stored, rotation_matrix, rotation_of
+from screamcast.rotation import rotated_scrip_lonlat, stores_rotation
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
@@ -786,46 +783,6 @@ def load_scrip_lonlat(path: str) -> dict:
         }
 
 
-def load_rotated_scrip_lonlat(path: str, matrix: np.ndarray) -> dict:
-    """``load_scrip_lonlat`` of the grid rotated by ``matrix``: the true positions of the
-    rotated points (degrees, rotated in float64, then float32)."""
-    with xr.open_dataset(path) as ds:
-        lat, lon = rotate_stored(
-            np.asarray(ds["grid_center_lat"].values, dtype=np.float64),
-            np.asarray(ds["grid_center_lon"].values, dtype=np.float64),
-            False,
-            matrix,
-        )
-    return {"lon": lon.astype(np.float32), "lat": lat.astype(np.float32)}
-
-
-def grid_rotation(args: argparse.Namespace) -> dict:
-    """The rotation of the run's grid (``rotation.rotation_of``, ``{}`` for the native
-    grid), read from ``--ic-store``. Every ``--driver-stores`` store must be on the same
-    grid, and a rotated grid needs ``--region-tiles``."""
-    profile = os.getenv("SCREAM_ZARR_PROFILE", "")
-
-    def of(path: str) -> dict:
-        return rotation_of(open_consolidated_zarr_group(path, profile).attrs)
-
-    rotation = of(args.ic_store) if args.ic_store is not None else {}
-    for path in args.driver_stores or []:
-        other = of(path)
-        if other != rotation:
-            raise ValueError(
-                f"--driver-stores {path} is on another grid than the initial condition "
-                f"(rotation {other or 'none'}, initial condition "
-                f"{rotation or 'none'}): build every store with the same --center"
-            )
-    if rotation and args.region_tiles is None:
-        raise ValueError(
-            f"--ic-store {args.ic_store} is on a grid rotated to "
-            f"{rotation['rotation_center']}: it needs --region-tiles (a global run "
-            "needs the native grid)"
-        )
-    return rotation
-
-
 Driver = tuple[float, object, np.datetime64, str]  # hours, data source, time, label
 
 
@@ -1018,7 +975,21 @@ def main() -> None:
                 "(the IC store holds one frame)"
             )
 
-    rotation = grid_rotation(args)
+    # the grid of the stores; the SCREAM_MAIN_ZARR_PATH initial condition is native
+    ic_stores = [args.ic_store] if args.ic_store is not None else []
+    rotation = stores_rotation(ic_stores + list(args.driver_stores or []))
+    if rotation and args.ic_store is None:
+        raise ValueError(
+            f"--driver-stores {args.driver_stores[0]} is on another grid than the "
+            f"initial condition (rotation {rotation}, initial condition none): build "
+            "every store with the same --center"
+        )
+    if rotation and args.region_tiles is None:
+        raise ValueError(
+            f"--ic-store {args.ic_store} is on a grid rotated to "
+            f"{rotation['rotation_center']}: it needs --region-tiles (a global run "
+            "needs the native grid)"
+        )
 
     DistributedManager.initialize()
     dist_mgr = DistributedManager()
@@ -1033,7 +1004,7 @@ def main() -> None:
     npg = 2
     if rotation:
         # the true positions of the points of the stores' rotated grid
-        grid_tgt = load_rotated_scrip_lonlat(args.grid_tgt, rotation_matrix(rotation))
+        grid_tgt = rotated_scrip_lonlat(args.grid_tgt, rotation)
         logger.info(
             "grid rotated to put face 3's centre at %s", rotation["rotation_center"]
         )

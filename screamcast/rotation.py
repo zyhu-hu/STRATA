@@ -24,12 +24,15 @@ point and never meets a face edge.
 A store built on the rotated grid (``scripts/ace/build_hres_forecast_stores.py
 --center``) holds the true positions in its ``lat``/``lon`` and records the rotation in
 its attributes (``rotation_attrs``); a store without them is on the native grid.
+A run reads the rotation of its stores with ``stores_rotation`` and the true positions
+of the rotated SCRIP grid with ``rotated_scrip_lonlat``.
 Fields come from the regular 0.25 deg grid by earth2grid's bilinear regridder
 (``bilinear_remap``) and the SCREAM statics by nearest neighbour (``nearest_values``).
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
 
 import numpy as np
@@ -38,6 +41,7 @@ import xarray as xr
 from earth2grid import KNNS2Interpolator
 from earth2grid.latlon import equiangular_lat_lon_grid
 
+from screamcast.dali_ext_src import open_consolidated_zarr_group
 from screamcast.initial_conditions.ic_store import load_latlon
 from screamcast.regional_topology import WINDOW_FACE
 
@@ -190,6 +194,43 @@ def rotation_matrix(rotation: dict) -> np.ndarray:
     if not rotation:
         return np.eye(3)
     return np.asarray(rotation["rotation_matrix"], np.float64).reshape(3, 3)
+
+
+def stores_rotation(paths: list[str]) -> dict:
+    """The rotation (``rotation_of``) shared by the stores at ``paths``, opened with the
+    ``SCREAM_ZARR_PROFILE`` storage profile; ``{}`` for native-grid stores (and for no
+    store). Stores on different grids are refused."""
+    profile = os.getenv("SCREAM_ZARR_PROFILE", "")
+
+    def of(path: str) -> dict:
+        return rotation_of(open_consolidated_zarr_group(path, profile).attrs)
+
+    if not paths:
+        return {}
+    rotation = of(paths[0])
+    for path in paths[1:]:
+        other = of(path)
+        if other != rotation:
+            raise ValueError(
+                f"{path} is on another grid than {paths[0]} (rotation "
+                f"{other or 'none'} and {rotation or 'none'}): build every store with "
+                "the same --center"
+            )
+    return rotation
+
+
+def rotated_scrip_lonlat(path: str, rotation: dict) -> dict:
+    """``grid_center_lon``/``lat`` of a SCRIP file on the grid of ``rotation``
+    (``rotation_of``): the true positions of the rotated points (degrees, rotated in
+    float64, then float32)."""
+    with xr.open_dataset(path) as ds:
+        lat, lon = rotate_stored(
+            np.asarray(ds["grid_center_lat"].values, dtype=np.float64),
+            np.asarray(ds["grid_center_lon"].values, dtype=np.float64),
+            False,
+            rotation_matrix(rotation),
+        )
+    return {"lon": lon.astype(np.float32), "lat": lat.astype(np.float32)}
 
 
 def bilinear_remap(
