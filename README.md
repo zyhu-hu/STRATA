@@ -279,36 +279,38 @@ about 80 s on one GPU. It needs, once:
 
 Each store holds one time; its `initial_time` attribute is the valid time. The initial
 condition is one store (`--ic-store`), the driver one store per driver time
-(`--driver-stores`, every 6 h to the end of the run).
+(`--driver-stores`, every 6 h to the end of the run). `scripts/ace/build_stores.py`
+builds one store per lead; `fast_ic` and `hres_ic` build one native-grid initial
+condition ([`docs/initial_conditions.md`](docs/initial_conditions.md)).
 
-| Builder | Dates | Initial condition | Driver at +6 h, +12 h, ... |
+| `--source` | Dates | Lead-0 store (initial condition) | Later stores (drivers) |
 |---|---|---|---|
-| `scripts/ace/build_hres_forecast_stores.py` | 00 and 12 UTC HRES forecasts from 2024-03-05 12 UTC (ECMWF open data), or 2016-01-01 to 2023-01-10 12 UTC with `--archive wb2` (WeatherBench2) | the HRES analysis at `--init` (the lead-0 store) | the same forecast's +6 h, +12 h, ... leads |
-| `python -m screamcast.initial_conditions.hres_ic` | HRES analyses every 6 h, 2016-2022 (WeatherBench2 `hres_t0`) | the HRES analysis | the HRES analyses at those times |
-| `python -m screamcast.initial_conditions.fast_ic` | any hour (ARCO ERA5) | ERA5 at that hour | ERA5 at those hours |
+| `hres-forecast` (default) | 00 and 12 UTC HRES forecasts from 2024-03-05 12 UTC (ECMWF open data) | the HRES analysis at `--init` | the same forecast's +6 h, +12 h, ... leads |
+| `hres-forecast-wb2` | the same, 2016-01-01 to 2023-01-10 12 UTC (WeatherBench2 `hres`) | the same | the same |
+| `hres-analysis` | HRES analyses every 6 h, 2016-2022 (WeatherBench2 `hres_t0`) | the HRES analysis | the analyses at those times |
+| `era5` | any hour (ARCO ERA5) | ERA5 at that hour | ERA5 at those hours |
 
 A run from an HRES forecast starts at `init` and uses nothing known after it: it is a
 forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known after the
 start, so a replay to them is a hindcast pulled toward the observed weather.
 
-A global run takes stores on the native grid; a regional window takes stores on a grid
-rotated to put the window's centre in the middle of a cube face (see 2. below), which
-only `build_hres_forecast_stores.py --center=LAT,LON` builds. For Hurricane Kirk, the
+A global run takes native-grid stores (`--map`), a regional window stores on a grid
+rotated to put its centre mid-face (`--center=LAT,LON`, see 2. below); every source
+builds both, so HRES analyses or ERA5 can drive a window too. For Hurricane Kirk, the
 HRES forecast of 2024-10-02 12 UTC to +24 h, for a window centred on 19.14 N 45 W:
 
 ```bash
-python scripts/ace/build_hres_forecast_stores.py \
+python scripts/ace/build_stores.py \
   --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
-  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
   --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
   --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
 For a global run give `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place of
 `--center` (5 native-grid stores took about 2 minutes on one GPU with the downloads;
-5 `--center` stores about 2.5 minutes with the GRIB files already in `--cache`).
-`--cache` is where the GRIB files are kept; if the AWS bucket answers HTTP 503, add
-`--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
+5 `--center` stores about 2.5 minutes with the files already cached). `--cache` sets
+earth2studio's cache, `EARTH2STUDIO_CACHE`.
 
 ### 2. Domain: the globe or a window
 

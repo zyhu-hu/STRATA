@@ -28,7 +28,7 @@ adjusts.
 
 WeatherBench2's ``hres`` store holds the HRES forecasts themselves: the 00 and 12 UTC runs
 from 2016-01-01 to 2023-01-10 12 UTC, every 6 h to +240 h, on the same grid and levels
-(``fetch_hres_forecast``; ``scripts/ace/build_hres_forecast_stores.py --archive wb2``
+(``fetch_hres_forecast``; ``scripts/ace/build_stores.py --source hres-forecast-wb2``
 reads it). Lead 0 of a forecast is its ``hres_t0`` time.
 WeatherBench2's HRES data are ECMWF's, under CC BY 4.0: credit ECMWF when you use them, as
 the README's License section says.

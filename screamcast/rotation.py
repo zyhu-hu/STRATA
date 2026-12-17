@@ -21,9 +21,9 @@ used here puts the centre of ``WINDOW_FACE`` on a chosen ``(LAT, LON)`` with nor
 north there (``center_rotation``), so a window centred on that face is centred on the
 point and never meets a face edge.
 
-A store built on the rotated grid (``scripts/ace/build_hres_forecast_stores.py
---center``) holds the true positions in its ``lat``/``lon`` and records the rotation in
-its attributes (``rotation_attrs``); a store without them is on the native grid.
+A store built on the rotated grid (``scripts/ace/build_stores.py --center``) holds the
+true positions in its ``lat``/``lon`` and records the rotation in its attributes
+(``rotation_attrs``); a store without them is on the native grid.
 A run reads the rotation of its stores with ``stores_rotation`` and the true positions
 of the rotated SCRIP grid with ``rotated_scrip_lonlat``.
 Fields come from the regular 0.25 deg grid by earth2grid's bilinear regridder

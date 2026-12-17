@@ -17,9 +17,9 @@ wherever it is on the globe.
 Two steps: build the stores on the rotated grid, then run the window on them.
 
 ```bash
-python scripts/ace/build_hres_forecast_stores.py \
+python scripts/ace/build_stores.py \
   --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
-  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/grib" \
+  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
   --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
   --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
 
@@ -56,7 +56,7 @@ does not depend on where it is.
 
 ## The rotated grid
 
-`build_hres_forecast_stores.py --center=LAT,LON` (`screamcast/rotation.py`) builds the
+`build_stores.py --center=LAT,LON` (`screamcast/rotation.py`) builds the
 stores on the native ne1024pg2 grid turned by one rotation: the turn about the polar
 axis that puts the centre of face 3 on longitude LON, then the tilt along that meridian
 that puts it on latitude LAT. Every grid point keeps its index (faces, tiles and the
@@ -126,13 +126,12 @@ then averages over the window, by the true latitudes and the store's land fracti
 The initial condition and the drivers are full-resolution one-frame stores (about 16 GB
 each on a rotated grid, whose bilinear fields compress less than the native grid's
 9 GB; see [initial_conditions.md](initial_conditions.md) for the statics and L128
-file). `scripts/ace/build_hres_forecast_stores.py` builds one store per lead of an HRES
-forecast from ECMWF open data (00 and 12 UTC forecasts from 2024-03-05 12 UTC on) or,
-with `--archive wb2`, from WeatherBench2 (00 and 12 UTC forecasts from 2016 to
-2023-01-10 12 UTC, 6-hourly leads, no `--cache`). The lead-0 store is the HRES analysis
-and serves as the initial condition. If the AWS bucket answers HTTP 503 (`SlowDown`),
-read the same files from ECMWF's Google Cloud mirror with
-`--opendata-root https://storage.googleapis.com/ecmwf-open-data`.
+file). `scripts/ace/build_stores.py` builds one store per lead of an HRES forecast
+from ECMWF open data (00 and 12 UTC forecasts from 2024-03-05 12 UTC on) or, with
+`--source hres-forecast-wb2`, from WeatherBench2 (00 and 12 UTC forecasts from 2016 to
+2023-01-10 12 UTC, 6-hourly leads). The lead-0 store is the HRES analysis and serves as
+the initial condition (`--source hres-analysis` or `era5`: analyses or ERA5 at the
+valid times). `--cache` sets earth2studio's cache (`EARTH2STUDIO_CACHE`).
 
 `--driver-stores` takes the stores in any order; their `initial_time` attributes are
 the valid times. The drivers must cover the run: the last step reads the boundary tiles
@@ -140,8 +139,8 @@ at `(n_steps - 1) x 10` minutes. Each driver store is loaded once at the start, 
 initial condition is (the full globe, then cut to the window and its boundary tiles),
 so start-up grows with the number of drivers.
 
-`fast_ic` (ERA5) and `hres_ic` (HRES analyses) build native-grid stores only, so a
-window driven by them sits at 0 N 90 W.
+`fast_ic` (ERA5) and `hres_ic` (HRES analyses) build native-grid stores only; for a
+window use `build_stores.py --source era5` or `--source hres-analysis`.
 
 ## Resources
 
@@ -155,13 +154,13 @@ container start, model, halo plan, initial condition and 5 drivers, compile and 
 | 8 x 4 tiles | 5 min 51 s | 7 min 33 s |
 
 Building the 5 stores of one window with `--center` took 2 min 31 s on one GPU with the
-GRIB files already in `--cache`, and 2 min 42 s from WeatherBench2 (`--archive wb2`).
+files cached, and 2 min 42 s from WeatherBench2 (`--source hres-forecast-wb2`).
 
 The breakdown below is from the earlier native-grid windows (`--region
 face,i0,i1,j0,j1`, since removed), on one node of 8 NVIDIA H100 80 GB GPUs (2026-11-17), Hurricane Helene with the HRES forecast of 2024-09-25 12 UTC as the
 driver (5 stores, +0 to +24 h). The per-step cost depends on the number of tiles, not
-on where the window is. Building the 5 HRES stores (`build_hres_forecast_stores.py
---map`, one GPU, downloads included) took 134 s.
+on where the window is. Building the 5 HRES stores (`build_stores.py --map`, one
+GPU, downloads included) took 134 s.
 
 | Step (native-grid windows) | 8 x 8 tiles (64) | 4 x 4 tiles (16) |
 |---|---|---|

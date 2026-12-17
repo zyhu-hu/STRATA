@@ -79,22 +79,22 @@ built beforehand with the same steps as the initial condition (`fast_ic.build_ic
 `--driver-stores` takes them in any order; their `initial_time` attributes are the valid
 times. The replay uses each only as 8 x 8-block means at its analysis hours.
 
-**Forecast or analysis.** `scripts/ace/build_hres_forecast_stores.py` builds one store per
-lead of one HRES *forecast*, the one started at `--init`. Its lead 0 is the HRES analysis
+**Forecast or analysis.** `scripts/ace/build_stores.py` builds one store per lead
+of one HRES *forecast*, the one started at `--init`. Its lead 0 is the HRES analysis
 at `init`, and that store is the initial condition. The driver at +6 h, +12 h, ... is
 that forecast's +6 h, +12 h, ... lead, not the HRES analysis at those times. A replayed
 run from them therefore uses nothing known after `init`: it is a forecast, the HRES
-forecast downscaled by STRATA. Stores of analyses or reanalyses (`hres_ic` for the
-6-hourly HRES analyses of 2016-2022 in WeatherBench2's `hres_t0`, `fast_ic` for ERA5 at
-any hour) pull the run toward the observed weather at each analysis time, so a replay to
-them is a hindcast.
+forecast downscaled by STRATA. Stores of analyses or reanalyses (`--source
+hres-analysis` for the 6-hourly HRES analyses of 2016-2022 in WeatherBench2's `hres_t0`,
+`--source era5` for ERA5 at any hour) pull the run toward the observed weather at each
+analysis time, so a replay to them is a hindcast.
 
-`build_hres_forecast_stores.py` reads the forecast from ECMWF open data by default. The
+`build_stores.py` reads the forecast from ECMWF open data by default. The
 bucket holds the 00 and 12 UTC forecasts, 3-hourly to +144 h and 6-hourly to +240 h; the
 06 and 18 UTC runs are not there. Files with every field `build_ic` needs start with the
 2024-03-05 12 UTC forecast: the files from 2024-02-29 to 2024-03-05 00 UTC lack four
 pressure levels and `w`. Checked on 2026-11-19, when forecasts to 2026-11-18 were there.
-With `--archive wb2` it reads WeatherBench2's `hres` store instead: the 00 and 12 UTC
+`--source hres-forecast-wb2` reads WeatherBench2's `hres` store: the 00 and 12 UTC
 forecasts from 2016-01-01 to 2023-01-10 12 UTC, 6-hourly to +240 h, on the same 13 levels
 with `w` and surface pressure (checked on 2026-11-24). The 2023 HRES files at 0.4 deg (9
 levels, no `w`) are not a source.
@@ -105,10 +105,9 @@ window takes stores on a grid rotated to the window's centre (`--center=LAT,LON`
 Hurricane Kirk:
 
 ```bash
-python scripts/ace/build_hres_forecast_stores.py \
+python scripts/ace/build_stores.py \
   --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
-  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/grib" \
-  --opendata-root https://storage.googleapis.com/ecmwf-open-data \
+  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
   --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
   --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```

@@ -20,7 +20,7 @@ tiles inside one cube face. The halo of the tiles at the window edge reads the
 come from ``AnchoredBoundary``: the initial state plus the change of a driver since the
 start, ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of
 states on the SCREAM grid at known valid times (for example ECMWF HRES forecasts built
-with ``scripts/ace/build_hres_forecast_stores.py``); ``smooth`` is an ``n x n`` block
+with ``scripts/ace/build_stores.py``); ``smooth`` is an ``n x n`` block
 mean followed by bilinear upsampling over the window and its boundary tiles, so only
 the driver's large-scale evolution enters. At ``t0`` the boundary tiles hold the initial
 state, so the window starts without a jump at its edge, and terrain-locked fine

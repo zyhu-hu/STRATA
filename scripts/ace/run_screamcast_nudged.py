@@ -273,7 +273,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Regional window: predict only N rows (south to north) by M columns (west "
             "to east) of tiles around the centre of cube face 3, the window's centre "
-            "on the grid of the stores (build_hres_forecast_stores.py --center=LAT,LON "
+            "on the grid of the stores (build_stores.py --center=LAT,LON "
             "puts it on LAT,LON; native stores leave it at 0 N 90 W). The one-tile "
             "frame of boundary tiles must fit in the face: 1 <= N, M <= tiles per "
             "face side - 2 (14 at --tile-size 128). With an odd count the window sits "
@@ -292,7 +292,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "IC + (smooth(D(t)) - smooth(D(t0))), and of --replay: one-frame stores "
             "built by screamcast/initial_conditions/ (same layout as --ic-store), one "
             "per driver time, e.g. HRES forecast leads 0, 6, ..., 24 h "
-            "(scripts/ace/build_hres_forecast_stores.py). Their initial_time "
+            "(scripts/ace/build_stores.py). Their initial_time "
             "attributes are the valid times. A missing 0 h driver is taken from the "
             "initial condition itself. Without this option the driver is read from "
             "SCREAM_MAIN_ZARR_PATH every --driver-every-hours (not with --ic-store)."
