@@ -95,7 +95,7 @@ from screamcast.regional_averages import (
 )
 from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import Replay
-from screamcast.rotation import rotated_scrip_lonlat, stores_rotation
+from screamcast.rotation import GridRotation, rotated_scrip_lonlat
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
@@ -977,17 +977,17 @@ def main() -> None:
 
     # the grid of the stores; the SCREAM_MAIN_ZARR_PATH initial condition is native
     ic_stores = [args.ic_store] if args.ic_store is not None else []
-    rotation = stores_rotation(ic_stores + list(args.driver_stores or []))
-    if rotation and args.ic_store is None:
+    rotation = GridRotation.of_stores(ic_stores + list(args.driver_stores or []))
+    if rotation is not None and args.ic_store is None:
         raise ValueError(
             f"--driver-stores {args.driver_stores[0]} is on another grid than the "
-            f"initial condition (rotation {rotation}, initial condition none): build "
-            "every store with the same --center"
+            f"initial condition (rotation {rotation.to_attrs()}, initial condition "
+            "none): build every store with the same --center"
         )
-    if rotation and args.window_tiles is None:
+    if rotation is not None and args.window_tiles is None:
         raise ValueError(
             f"--ic-store {args.ic_store} is on a grid rotated to "
-            f"{rotation['rotation_center']}: it needs --window-tiles (a global run "
+            f"{rotation.center}: it needs --window-tiles (a global run "
             "needs the native grid)"
         )
 
@@ -1002,12 +1002,10 @@ def main() -> None:
         logger.setLevel(logging.CRITICAL + 1)
 
     npg = 2
-    if rotation:
+    if rotation is not None:
         # the true positions of the points of the stores' rotated grid
         grid_tgt = rotated_scrip_lonlat(args.grid_tgt, rotation)
-        logger.info(
-            "grid rotated to put face 3's center at %s", rotation["rotation_center"]
-        )
+        logger.info("grid rotated to put face 3's center at %s", rotation.center)
     else:
         grid_tgt = load_scrip_lonlat(args.grid_tgt)
     ne_padded = 1536
@@ -1214,7 +1212,7 @@ def main() -> None:
         "tile_jitter_mode": args.tile_jitter_mode if args.tile_jitter > 0 else None,
         "window_tiles": args.window_tiles,
         "window": ",".join(str(v) for v in topology.window) if regional else None,
-        **rotation,
+        **(rotation.to_attrs() if rotation is not None else {}),
         "driver_stores": list(args.driver_stores or []),
         "replay": args.replay,
         "replay_every_hours": args.replay_every_hours if args.replay else None,

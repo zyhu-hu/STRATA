@@ -13,7 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """The ne1024pg2 grid a one-frame store is built on, native or rotated, and the write
-of one store on it (``scripts/ace/build_stores.py``)."""
+of one store on it (``scripts/ace/build_stores.py``).
+
+On the rotated grid the fields come from the regular 0.25 deg grid by earth2grid's
+bilinear regridder (``bilinear_remap``) and the SCREAM statics by nearest neighbour
+(``nearest_values``)."""
 
 from __future__ import annotations
 
@@ -25,6 +29,8 @@ from functools import partial
 import numpy as np
 import torch
 import zarr
+from earth2grid import KNNS2Interpolator
+from earth2grid.latlon import equiangular_lat_lon_grid
 
 from screamcast.initial_conditions.fast_ic import (
     ChunkWriter,
@@ -40,13 +46,7 @@ from screamcast.initial_conditions.ic_store import (
     load_static_array,
 )
 from screamcast.initial_conditions.layout import NCOL
-from screamcast.rotation import (
-    bilinear_remap,
-    load_rotated_latlon,
-    nearest_values,
-    rotation_attrs,
-    window_rotation,
-)
+from screamcast.rotation import GridRotation, load_rotated_latlon
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,74 @@ class TargetGrid:
     lon_deg: np.ndarray
     remap: Callable[[torch.Tensor], torch.Tensor]
     attrs: dict
+
+
+def bilinear_remap(
+    lat_deg: np.ndarray,
+    lon_deg: np.ndarray,
+    nlat: int,
+    nlon: int,
+    device: torch.device,
+    fields_per_chunk: int = 8,
+) -> Callable[[torch.Tensor], torch.Tensor]:
+    """The ``remap`` of ``fast_ic.build_ic`` from the regular grid ``fast_ic`` and
+    ``hres_ic`` read (``nlat`` latitudes from 90 to -90, ``nlon`` longitudes from 0 E,
+    flat index ``ilat * nlon + ilon``) to the points: ``(nlat * nlon, F)`` float32
+    fields to ``(F, n)`` float32, summed in float64. The weights are earth2grid's
+    bilinear regridder (longitude periodic); a point it cannot place is refused."""
+    regrid = (
+        equiangular_lat_lon_grid(nlat, nlon)
+        .get_bilinear_regridder_to(lat_deg, lon_deg)
+        .to(device)
+    )
+    ones = torch.ones(1, nlat, nlon, dtype=torch.float64, device=device)
+    if not torch.isfinite(regrid(ones)).all():
+        raise ValueError("a point lies outside the regular grid (the south pole)")
+
+    def remap(src: torch.Tensor) -> torch.Tensor:
+        fields = src.T.reshape(-1, nlat, nlon)
+        return torch.cat(
+            [
+                regrid(fields[i : i + fields_per_chunk].double()).float()
+                for i in range(0, fields.shape[0], fields_per_chunk)
+            ]
+        )
+
+    return remap
+
+
+def nearest_values(
+    src_lat: np.ndarray,
+    src_lon: np.ndarray,
+    tgt_lat: np.ndarray,
+    tgt_lon: np.ndarray,
+    fields: dict[str, np.ndarray],
+    device: torch.device,
+) -> dict[str, np.ndarray]:
+    """Each flat float32 field at the targets, taken from the nearest source point on
+    the sphere: earth2grid's k = 1 interpolator, the one ``ScreamcastModel.set_latlon``
+    regrids its static forcing with (there in float32, here in float64). Positions in
+    degrees."""
+    nearest = (
+        KNNS2Interpolator(
+            torch.from_numpy(np.ascontiguousarray(src_lon, np.float64)),
+            torch.from_numpy(np.ascontiguousarray(src_lat, np.float64)),
+            torch.from_numpy(np.ascontiguousarray(tgt_lon, np.float64)),
+            torch.from_numpy(np.ascontiguousarray(tgt_lat, np.float64)),
+            k=1,
+        )
+        .double()
+        .to(device)
+    )
+    return {
+        name: nearest(
+            torch.from_numpy(np.asarray(values, np.float32)).to(device, torch.float64)
+        )
+        .to(torch.float32)
+        .cpu()
+        .numpy()
+        for name, values in fields.items()
+    }
 
 
 def _native_statics(
@@ -113,10 +181,9 @@ def rotated_grid(
     fields interpolated bilinearly from the ``nlat`` x ``nlon`` grid, statics from the
     nearest native point (``screamcast.rotation``)."""
     statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
-    matrix = window_rotation(native_lat_deg, native_lon_deg, *center)
-    attrs = rotation_attrs(center, matrix)
-    log(f"--center={center[0]},{center[1]}: rotation matrix\n{matrix}")
-    lat, lon, lat_deg, lon_deg = load_rotated_latlon(latlon, matrix)
+    rotation = GridRotation.to_center(native_lat_deg, native_lon_deg, center)
+    log(f"--center={center[0]},{center[1]}: rotation matrix\n{rotation.matrix}")
+    lat, lon, lat_deg, lon_deg = load_rotated_latlon(latlon, rotation)
     statics.update(
         nearest_values(
             native_lat_deg,
@@ -130,7 +197,7 @@ def rotated_grid(
         lon=lon,
     )
     remap = bilinear_remap(lat_deg, lon_deg, nlat, nlon, device)
-    return TargetGrid(statics, lat_deg, lon_deg, remap, attrs)
+    return TargetGrid(statics, lat_deg, lon_deg, remap, rotation.to_attrs())
 
 
 def write_store(
