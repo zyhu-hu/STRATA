@@ -36,7 +36,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from screamcast.regional_topology import WINDOW_FACE
+from screamcast.window_topology import WINDOW_FACE
 
 POINTS_PER_CHUNK = 1 << 22
 ROTATION_ATTRS = ("rotation_center", "rotation_matrix")

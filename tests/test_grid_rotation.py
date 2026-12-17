@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""``screamcast.rotation``: the window rotation and the rotated SCRIP grid, against
+"""``screamcast.grid_rotation``: the window rotation and the rotated SCRIP grid, against
 closed forms written here (unit vectors and local north from lat/lon); none of them
 reuses the module's own helpers.
 """
@@ -20,7 +20,7 @@ reuses the module's own helpers.
 import numpy as np
 import pytest
 
-from screamcast.rotation import GridRotation, center_rotation
+from screamcast.grid_rotation import GridRotation, center_rotation
 
 CENTERS = [(19.1417, -45.0), (-35.0, 150.0), (60.0, 179.5), (0.0, -90.0), (84.0, 10.0)]
 

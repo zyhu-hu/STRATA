@@ -381,7 +381,7 @@ The data keep their own licences: credit ECMWF or Copernicus as [License](#licen
 says.
 
 More in `docs/`: [initial_conditions.md](docs/initial_conditions.md) (inputs, the
-HICCUP port and its validation), [regional_window.md](docs/regional_window.md)
+HICCUP port and its validation), [window.md](docs/window.md)
 (the window, the rotated grid, the boundary, driver stores) and [replay.md](docs/replay.md) (the
 method, the drivers, timings, limitations). No forecast skill has been measured yet.
 

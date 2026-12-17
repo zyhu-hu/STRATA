@@ -29,7 +29,6 @@ import scipy.special
 import torch
 
 from screamcast.distributed_halo import TileTopology
-from screamcast.regional_topology import RegionalTileTopology, centered_window
 from screamcast.replay import (
     Replay,
     ReplayStep,
@@ -38,6 +37,7 @@ from screamcast.replay import (
     replay_plan,
 )
 from screamcast.sht_chunked import gaussian_gain, gaussian_lmax
+from screamcast.window_topology import WindowTileTopology, centered_window
 from tests.toy_cube import cube_area, cube_latlon
 
 FACE, TILE = 96, 24  # 4 x 4 tiles per face: windows of up to 2 x 2 tiles
@@ -71,7 +71,7 @@ def _topology(world_size=1, rank=0, window=None) -> TileTopology:
         world_size=world_size, rank=rank, face_size=FACE, tile_size=TILE, halo_width=4
     )
     if window:
-        return RegionalTileTopology(**kw, window=centered_window(*window, FACE // TILE))
+        return WindowTileTopology(**kw, window=centered_window(*window, FACE // TILE))
     return TileTopology(**kw)
 
 

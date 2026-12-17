@@ -244,10 +244,10 @@ levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
   store per lead from it. From the 2024-03-05 12 UTC forecast on, ECMWF's open data
   holds the 00 and 12 UTC HRES forecasts at 0.25 deg with omega on the same 13
   levels; `build_stores.py` (default `--source`, via earth2studio) builds one store
-  per lead from it, and lead 0 is the analysis (see [regional_window.md](regional_window.md#driver-stores)).
+  per lead from it, and lead 0 is the analysis (see [window.md](window.md#driver-stores)).
   With `--center=LAT,LON` in place of `--map` it builds any source's stores on the
   rotated grid of a regional window (bilinear from the 0.25 deg grid, statics from the
-  nearest native point; see [regional_window.md](regional_window.md#the-rotated-grid)); `fast_ic` and
+  nearest native point; see [window.md](window.md#the-rotated-grid)); `fast_ic` and
   `hres_ic` build native-grid stores only.
   Earlier open data (0.4 deg in 2023, then 0.25 deg files without four of the levels
   and omega until 2024-03-05 00 UTC) is refused.

@@ -84,24 +84,24 @@ from screamcast.distributed_state_fetch import (
     load_full_face_scream_state,
 )
 from screamcast.earth2studio_wrappers import ScreamcastModel
+from screamcast.grid_rotation import GridRotation
 from screamcast.history import history_entry
 from screamcast.horizontal_regridding import (
     LatLonToPointGridRegridder,
     UnstructuredToLatLonRegridder,
 )
 from screamcast.omega_filter import low_pass
-from screamcast.regional import DriverBoundary, RegionalHaloPadding
 from screamcast.regional_averages import (
     RegionalAverager,
     load_grid_area_face,
     load_landfrac_face,
 )
-from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import Replay
-from screamcast.rotation import GridRotation
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
+from screamcast.window_halo import DriverBoundary, WindowHaloPadding
+from screamcast.window_topology import WindowTileTopology
 from screamcast.zarr_writer import (
     FaceZarrWriteStep,
     ZarrWriter,
@@ -281,7 +281,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "frame of boundary tiles must fit in the face: 1 <= N, M <= tiles per "
             "face side - 2 (14 at --tile-size 128). With an odd count the window sits "
             "half a tile south (rows) or west (columns) of the center. Needs "
-            "--correction none (see docs/regional_window.md)."
+            "--correction none (see docs/window.md)."
         ),
     )
     parser.add_argument(
@@ -868,7 +868,7 @@ def load_driver(
 def build_driver_boundary(
     *,
     args: argparse.Namespace,
-    topology: RegionalTileTopology,
+    topology: WindowTileTopology,
     ic_box: torch.Tensor,
     drivers: list[Driver],
     in_vars: list[str],
@@ -1064,7 +1064,7 @@ def main() -> None:
         halo_width=args.halo_width,
     )
     if regional:
-        topology = RegionalTileTopology.centered(*window_tiles, **topology_args)
+        topology = WindowTileTopology.centered(*window_tiles, **topology_args)
         logger.info(
             "REGIONAL window --window-tiles %s (face, rows, cols: %s): %d tiles, "
             "%d boundary tiles",
@@ -1079,7 +1079,7 @@ def main() -> None:
     tile_size = topology.tile_size
 
     halo_class = (
-        RegionalHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
+        WindowHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
     )
     halo_exchange = halo_class.from_padded_face_grid(
         topology=topology,
@@ -1502,7 +1502,7 @@ def main() -> None:
 
     logger.info("opening initial condition")
     boundary = None
-    if isinstance(topology, RegionalTileTopology):
+    if isinstance(topology, WindowTileTopology):
         full_faces = load_full_face_scream_state(
             t0,
             in_coords["variable"],

@@ -30,7 +30,7 @@ Each state goes through the steps of ``fast_ic`` and ``hres_ic``
 (``fast_ic.build_ic``) into ``<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr``,
 whose ``initial_time`` is the valid time. The lead-0 store is an initial condition
 (``--ic-store``); the stores of all leads are the drivers of a regional window
-or of a replay (``--driver-stores``, see ``docs/regional_window.md`` and
+or of a replay (``--driver-stores``, see ``docs/window.md`` and
 ``docs/replay.md``). All four sources are on the 0.25 deg 721x1440 grid, north to south
 from Greenwich::
 
@@ -40,7 +40,7 @@ from Greenwich::
         --scream-ref DIR --vert L128
 
 With ``--center=LAT,LON`` in place of ``--map`` the stores are on the rotated grid of a
-regional window (``screamcast.rotation``): the native grid turned so that the center of
+regional window (``screamcast.grid_rotation``): the native grid turned so that the center of
 its face 3 lies on (LAT, LON), north still north there. ``lat``/``lon`` are the true
 positions of the rotated points (``--latlon`` rotated), the fields are interpolated
 bilinearly from the 0.25 deg grid (no map file), ``phis``, ``sgh30`` and ``landfrac`` are

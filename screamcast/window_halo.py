@@ -14,10 +14,10 @@
 # limitations under the License.
 """Limited-area (regional window) STRATA rollouts.
 
-A regional run predicts only the tiles of a ``RegionalTileTopology``: a rectangle of
+A regional run predicts only the tiles of a ``WindowTileTopology``: a rectangle of
 tiles inside one cube face. The halo of the tiles at the window edge reads the
 *boundary tiles*, the one-tile frame around the window on the same face
-(``RegionalHaloPadding``). Their values come from ``DriverBoundary``: the initial state
+(``WindowHaloPadding``). Their values come from ``DriverBoundary``: the initial state
 plus the change of a driver since the start,
 ``boundary(t) = IC + (smooth(D(t)) - smooth(D(t0)))``. ``D`` is a sequence of
 states on the SCREAM grid at known valid times (for example ECMWF HRES forecasts built
@@ -36,7 +36,7 @@ from typing import Callable, TypeAlias
 import torch
 import torch.nn.functional as F
 
-from screamcast.regional_topology import RegionalTileTopology
+from screamcast.window_topology import WindowTileTopology
 
 BoundarySource: TypeAlias = Callable[[torch.Tensor], torch.Tensor]
 
@@ -55,8 +55,8 @@ class _WindowGather(torch.nn.Module):
         return x[..., self.index] * self.mask.to(x.dtype)
 
 
-class RegionalHaloPadding(torch.nn.Module):
-    """The halo exchange of a ``RegionalTileTopology``: a copy of pixels on one face.
+class WindowHaloPadding(torch.nn.Module):
+    """The halo exchange of a ``WindowTileTopology``: a copy of pixels on one face.
 
     The window and its boundary tiles lie inside one cube face, so every pixel of a
     padded tile is a pixel of the window or of a boundary tile: no interpolation
@@ -75,7 +75,7 @@ class RegionalHaloPadding(torch.nn.Module):
     def __init__(
         self,
         *,
-        topology: RegionalTileTopology,
+        topology: WindowTileTopology,
         lat_deg: torch.Tensor,
         lon_deg: torch.Tensor,
     ) -> None:
@@ -95,12 +95,12 @@ class RegionalHaloPadding(torch.nn.Module):
     def from_padded_face_grid(
         cls,
         *,
-        topology: RegionalTileTopology,
+        topology: WindowTileTopology,
         lon: torch.Tensor,
         lat: torch.Tensor,
         pad_width_data: int,
         device: torch.device,
-    ) -> RegionalHaloPadding:
+    ) -> WindowHaloPadding:
         """Build the halo exchange; ``lon``/``lat`` are the face grids ``(6, n, n)``,
         each face padded by ``pad_width_data`` cells, from which the positions of the
         padded local tiles are cut."""
@@ -159,7 +159,7 @@ class RegionalHaloPadding(torch.nn.Module):
         return padded.reshape(*lead, tiles_per_rank, size, size)
 
 
-def _halo_sources(topology: RegionalTileTopology) -> torch.Tensor:
+def _halo_sources(topology: WindowTileTopology) -> torch.Tensor:
     """For every pixel of the padded local tiles (tile-major, then row-major), its
     position in the source vector: the pixels of the window's tiles in
     ``global_tiles`` order, then those of the boundary tiles, each tile row-major."""
@@ -200,7 +200,7 @@ class DriverBoundary:
     large-scale change since the start, ``IC + (smooth(D(t)) - smooth(D(t0)))``.
 
     ``ic_box``, ``driver0`` and every driver given to ``add`` are ``(C, H, W)`` boxes of
-    the window and its boundary tiles (``RegionalTileTopology.outer_box``), in the model's input
+    the window and its boundary tiles (``WindowTileTopology.outer_box``), in the model's input
     channel order. ``driver0`` is the driver at the initial time; ``add(h, box)`` adds
     the driver ``h`` hours later. ``smooth_px`` is the ``n`` of ``smooth``
     (``--boundary-smooth-px``). ``set_time(hours)``, called by the run loop before
@@ -212,7 +212,7 @@ class DriverBoundary:
     def __init__(
         self,
         *,
-        topology: RegionalTileTopology,
+        topology: WindowTileTopology,
         ic_box: torch.Tensor,
         driver0: torch.Tensor,
         smooth_px: int,

@@ -14,13 +14,13 @@
 # limitations under the License.
 """Regional runs: a rectangle of tiles inside one cube face.
 
-``RegionalTileTopology`` is the ``TileTopology`` of a run that predicts only the tiles
+``WindowTileTopology`` is the ``TileTopology`` of a run that predicts only the tiles
 of a window, a rectangle of tiles whose one-tile frame of boundary tiles lies on the same
 face.
 ``centered_window`` places an ``N x M``-tile window around the center of
-``WINDOW_FACE``, which the rotated grid of ``screamcast.rotation`` puts on the window's
+``WINDOW_FACE``, which the rotated grid of ``screamcast.grid_rotation`` puts on the window's
 center;
-``RegionalTileTopology.centered`` is the topology of that window.
+``WindowTileTopology.centered`` is the topology of that window.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import torch
 from screamcast.distributed_halo import Tile, TileTopology
 
 # The face a --window-tiles window is centered on (an equatorial face; the rotated grid
-# of screamcast.rotation puts its center on the window's center). Its rows run north and
+# of screamcast.grid_rotation puts its center on the window's center). Its rows run north and
 # its columns east.
 WINDOW_FACE = 3
 
@@ -58,7 +58,7 @@ def centered_window(n_rows: int, n_cols: int, tiles_per_dim: int) -> Window:
 
 
 @dataclass(frozen=True, kw_only=True)
-class RegionalTileTopology(TileTopology):
+class WindowTileTopology(TileTopology):
     """A ``TileTopology`` restricted to a window: only the tiles of ``window`` (``(face,
     i0, i1, j0, j1)``, tiles, half-open) are predicted and distributed over the ranks,
     row-major; ``global_tiles``, ``total_tiles`` and ``local_tiles`` refer to them.
@@ -85,7 +85,7 @@ class RegionalTileTopology(TileTopology):
         super().__post_init__()
 
     @classmethod
-    def centered(cls, n_rows: int, n_cols: int, **kwargs) -> RegionalTileTopology:
+    def centered(cls, n_rows: int, n_cols: int, **kwargs) -> WindowTileTopology:
         """The topology of the ``n_rows x n_cols``-tile window centered on
         ``WINDOW_FACE`` (``centered_window``); ``kwargs`` are the ``TileTopology``
         arguments."""

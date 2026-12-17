@@ -29,10 +29,10 @@ from screamcast.distributed_halo import (
     NormalizedHaloAdjoint,
     TileTopology,
 )
-from screamcast.regional import DriverBoundary, RegionalHaloPadding
-from screamcast.regional_topology import (
+from screamcast.window_halo import DriverBoundary, WindowHaloPadding
+from screamcast.window_topology import (
     WINDOW_FACE,
-    RegionalTileTopology,
+    WindowTileTopology,
     centered_window,
 )
 from tests.toy_cube import cube_latlon
@@ -66,7 +66,7 @@ def _topology(size: tuple[int, int] | None) -> TileTopology:
     global)."""
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
     if size:
-        return RegionalTileTopology(**kw, window=centered_window(*size, FACE // TILE))
+        return WindowTileTopology(**kw, window=centered_window(*size, FACE // TILE))
     return TileTopology(**kw)
 
 
@@ -75,8 +75,8 @@ def _halo(topology, grid):
     neighbour, which copies the points of a tile's own face."""
     lat, lon = grid
     kw = dict(lon=lon, lat=lat, pad_width_data=PAD, device=torch.device("cpu"))
-    if isinstance(topology, RegionalTileTopology):
-        return RegionalHaloPadding.from_padded_face_grid(topology=topology, **kw)
+    if isinstance(topology, WindowTileTopology):
+        return WindowHaloPadding.from_padded_face_grid(topology=topology, **kw)
     return DistributedTileKNNHaloPadding_AllGather.from_padded_face_grid(
         topology=topology, k=1, **kw
     )
@@ -149,7 +149,7 @@ def test_window_tiles_center_the_window_on_face_3():
 
 def test_the_centered_topology_holds_the_centered_window():
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
-    topology = RegionalTileTopology.centered(3, 1, **kw)
+    topology = WindowTileTopology.centered(3, 1, **kw)
     assert topology.window == centered_window(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
 
 

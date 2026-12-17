@@ -5,7 +5,7 @@ but its large scales drift away from the real weather within a day. Replay keeps
 large scales on a driver forecast, for example ECMWF HRES, and leaves the scales below
 a few hundred kilometres to STRATA. STRATA then downscales the forecast dynamically to
 its 5 km, 10-minute grid. It works for global runs and for regional windows
-([regional_window.md](regional_window.md)).
+([window.md](window.md)).
 
 ## Run
 
@@ -100,7 +100,7 @@ levels, no `w`) are not a source.
 
 A global run takes stores on the native grid (`--map`, the ERA5-to-ne1024pg2 map); a
 window takes stores on a grid rotated to the window's center (`--center=LAT,LON`, see
-[regional_window.md](regional_window.md#the-rotated-grid)). A replayed window over
+[window.md](window.md#the-rotated-grid)). A replayed window over
 Hurricane Kirk:
 
 ```bash
@@ -142,7 +142,7 @@ Measured on NVIDIA H100 80 GB nodes (2026-11-17) with `torch.compile`, Hurricane
 replayed to the HRES forecast of 2024-09-25 12 UTC (5 driver stores, +0 to +24 h; analyses
 at +6, +12 and +18 h). The window is the earlier native-grid window `3,10,14,7,11`
 (`--region`, since removed); on the rotated grid a replayed 4 x 4 window took
-5 min 30 s as a whole ([regional_window.md](regional_window.md#resources)):
+5 min 30 s as a whole ([window.md](window.md#resources)):
 
 | Step | 4 x 4-tile native-grid window, 1 node (8 GPUs) | Global, 2 nodes (16 GPUs) |
 |---|---|---|
@@ -153,7 +153,7 @@ at +6, +12 and +18 h). The window is the earlier native-grid window `3,10,14,7,1
 | Whole run | 5 min 19 s | 87 min |
 
 The free (not replayed) window takes about 4 minutes on the same node
-([regional_window.md](regional_window.md#resources)). A global analysis is slower because
+([window.md](window.md#resources)). A global analysis is slower because
 every rank evaluates about 172,000 spherical-harmonic modes on its 1.6 million pixels.
 
 ## Limitations

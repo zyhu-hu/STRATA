@@ -49,13 +49,13 @@ import numpy as np
 import torch
 
 from screamcast.distributed_halo import TileTopology
-from screamcast.regional_topology import RegionalTileTopology
 from screamcast.sht_chunked import (
     gaussian_gain,
     gaussian_lmax,
     sh_analysis,
     sh_synthesis,
 )
+from screamcast.window_topology import WindowTileTopology
 
 BLOCK = 8  # fine pixels per analysis block side (ne1024pg2 -> ne128pg2)
 
@@ -312,7 +312,7 @@ class Replay(torch.nn.Module):
                     )
                 gain[row] *= float(self.level_weights[level])
         self.register_buffer("gain", gain, persistent=False)
-        self.regional = isinstance(topology, RegionalTileTopology)
+        self.regional = isinstance(topology, WindowTileTopology)
         # K*(m) on the blocks and on the fine pixels, set by the first analysis
         self.register_buffer("edge_block", None, persistent=False)
         self.register_buffer("edge_fine", None, persistent=False)
