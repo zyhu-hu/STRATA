@@ -36,7 +36,7 @@ from Greenwich::
 
     python scripts/ace/build_stores.py \\
         --init 2025-08-15T12 --leads 0 6 12 18 24 --tag-prefix erin \\
-        --out-dir DIR --cache GRIB_CACHE --map MAP --phis PHIS --latlon LATLON \\
+        --out-dir DIR --map MAP --phis PHIS --latlon LATLON \\
         --scream-ref DIR --vert L128
 
 With ``--center=LAT,LON`` in place of ``--map`` the stores are on the rotated grid of a
@@ -50,10 +50,11 @@ rotation; ``run_screamcast_nudged.py --region-tiles`` reads it from the stores::
 
     python scripts/ace/build_stores.py \\
         --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \\
-        --center=19.1417,-45.0 --out-dir DIR --cache GRIB_CACHE --phis PHIS \\
+        --center=19.1417,-45.0 --out-dir DIR --phis PHIS \\
         --latlon LATLON --scream-ref DIR --vert L128
 
-``--source hres-forecast`` keeps the GRIB files in ``--cache``. The HRES data are ECMWF's and ERA5 is
+``--cache DIR`` sets ``EARTH2STUDIO_CACHE``, where earth2studio keeps the open-data
+files (by default under the home directory). The HRES data are ECMWF's and ERA5 is
 Copernicus's, under CC BY 4.0: credit them when you use them, as the README's License
 section says.
 """
@@ -86,12 +87,7 @@ from screamcast.initial_conditions.hres_ic import (
     fetch_hres_forecast,
     fetch_hres_t0,
 )
-from screamcast.initial_conditions.hres_opendata import (
-    check_init,
-    fetch_opendata,
-    hres_state,
-    read_opendata,
-)
+from screamcast.initial_conditions.hres_opendata import check_init, fetch_ifs_forecast
 from screamcast.initial_conditions.layout import zarr_name
 from screamcast.initial_conditions.target_grid import (
     native_grid,
@@ -142,7 +138,7 @@ def parse_args() -> argparse.Namespace:
         help="L128 hybrid coefficients (E3SM vert_coord_E3SM_L128.nc)",
     )
     p.add_argument(
-        "--cache", help="--source hres-forecast: directory for the GRIB files"
+        "--cache", help="earth2studio's cache directory (sets EARTH2STUDIO_CACHE)"
     )
     p.add_argument("--device", default="cuda", help="cuda, or cpu (slower)")
     p.add_argument("--fetch-workers", type=int, default=8)
@@ -151,8 +147,6 @@ def parse_args() -> argparse.Namespace:
     args = p.parse_args()
     if any(lead < 0 for lead in args.leads) or len(set(args.leads)) != len(args.leads):
         p.error("--leads must be distinct and non-negative")
-    if args.source == "hres-forecast" and args.cache is None:
-        p.error("--source hres-forecast needs --cache")
     if args.source == "hres-forecast-wb2" and any(
         lead not in WB2_LEADS for lead in args.leads
     ):
@@ -168,18 +162,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def fetch(
-    source: str,
-    init: np.datetime64,
-    lead: int,
-    valid: str,
-    workers: int,
-    cache: str | None,
+    source: str, init: np.datetime64, lead: int, valid: str, workers: int
 ) -> tuple[Era5, str]:
     """The state of ``source`` at ``init + lead`` (= ``valid``) and its origin."""
     if source == "hres-forecast":
-        path = fetch_opendata(init, lead, cache)
         origin = f"ECMWF HRES open data init {init} +{lead} h"
-        return hres_state(read_opendata(path, init, lead)), origin
+        return fetch_ifs_forecast(init, lead), origin
     if source == "hres-forecast-wb2":
         state = fetch_hres_forecast(str(init), lead, WB2_HRES_FORECAST, workers)
         return state, f"ECMWF HRES {WB2_HRES_FORECAST} init {init} +{lead} h"
@@ -200,6 +188,8 @@ def main() -> None:
             check_wb2_init(init)
     except ValueError as e:
         raise SystemExit(str(e)) from None
+    if args.cache is not None:  # earth2studio reads it when it resolves its cache
+        os.environ["EARTH2STUDIO_CACHE"] = args.cache
     device = torch.device(args.device)
     start = time.perf_counter()
 
@@ -220,9 +210,7 @@ def main() -> None:
     with ThreadPoolExecutor(args.write_workers, initializer=_lower_priority) as writers:
         for lead in sorted(args.leads):
             valid = str(np.datetime64(init + np.timedelta64(lead, "h"), "s"))
-            state, origin = fetch(
-                args.source, init, lead, valid, args.fetch_workers, args.cache
-            )
+            state, origin = fetch(args.source, init, lead, valid, args.fetch_workers)
             out = os.path.join(
                 args.out_dir, zarr_name(f"{args.tag_prefix}_f{lead:03d}")
             )

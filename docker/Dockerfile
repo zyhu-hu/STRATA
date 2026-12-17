@@ -96,6 +96,7 @@ RUN python3 -m pip install --no-cache-dir --upgrade "zarr>=3"
 # torch/CUDA/natten stack already baked into the image.
 # torch-harmonics is pinned to 0.8.0 by fme==2026.1.1. earth2studio 0.13.0
 # imports nest_asyncio and requires pandas<3 (NGC 26.09 ships pandas 3).
+# ecmwf-opendata (needs multiurl) is what earth2studio's IFS_FX downloads with.
 RUN python3 -m pip install --no-cache-dir --prefer-binary \
     dacite \
     dask \
@@ -106,6 +107,7 @@ RUN python3 -m pip install --no-cache-dir --prefer-binary \
     imageio_ffmpeg \
     loguru \
     moviepy \
+    multiurl \
     nest-asyncio \
     omegaconf \
     "pandas<3" \
@@ -117,7 +119,8 @@ RUN python3 -m pip install --no-cache-dir --prefer-binary \
     torch-harmonics==0.8.0
 RUN python3 -m pip install --no-cache-dir --prefer-binary --no-deps \
     fme==2026.1.1 \
-    earth2studio==0.13.0
+    earth2studio==0.13.0 \
+    ecmwf-opendata==0.3.35
 
 # marimo runs the notebooks/ examples. It needs a newer Pygments than the
 # apt-installed one, which has no pip RECORD file and cannot be uninstalled;

@@ -12,87 +12,66 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The ECMWF HRES open-data reader on fake GRIB messages: which messages it keeps,
-the level order, the roll to Greenwich and the surface geopotential it derives."""
-
-import datetime
+"""The open-data state on a hand-built earth2studio ``IFS_FX`` array: the level order,
+the surface geopotential and the grid check."""
 
 import numpy as np
 import pytest
+import xarray as xr
 
-pytest.importorskip("pygrib")
+from screamcast.initial_conditions import hres_opendata as od
 
-from screamcast.initial_conditions import hres_opendata as od  # noqa: E402
-
-INIT = np.datetime64("2025-08-15T12", "h")
 LAT = np.linspace(90.0, -90.0, od.NLAT)
-LON = np.arange(od.NLON) * 0.25 - 180.0  # open data starts at -180 deg
+LON = np.arange(od.NLON) * 0.25
 
 
-class _Msg:
-    def __init__(self, short, level, value, *, step=6, units=None, anal=None):
-        self.shortName = short
-        self.level = level
-        self.typeOfLevel = "isobaricInhPa" if level else "surface"
-        self.step = step
-        self.units = units or od.UNITS[short]
-        self.analDate = anal or datetime.datetime(2025, 8, 15, 12)
-        self.distinctLatitudes = LAT
-        self.distinctLongitudes = LON
-        # each field is its longitude (deg) plus a per-message offset
-        self.values = np.broadcast_to(LON + value, (od.NLAT, od.NLON))
-
-
-def _messages():
-    # levels stored top-down in the file: the reader must not rely on the order
-    msgs = [
-        _Msg(p, int(lev), 1000.0 * k + float(lev))
-        for k, p in enumerate(od.LEVEL_PARAMS)
-        for lev in od.PLEV_HPA[::-1]
-    ]
-    msgs += [_Msg(p, 0, 100000.0 + k) for k, p in enumerate(od.SURFACE_PARAMS)]
-    msgs.append(_Msg("tp", 0, 0.0, units="m"))  # not wanted: skipped
-    return msgs
-
-
-class _Open:
-    def __init__(self, msgs):
-        self.msgs = msgs
-
-    def __call__(self, path):
-        return self
-
-    def __enter__(self):
-        return iter(self.msgs)
-
-    def __exit__(self, *exc):
-        return False
-
-
-def test_read_keeps_the_wanted_fields_in_pressure_order(monkeypatch):
-    monkeypatch.setattr(od.pygrib, "open", _Open(_messages()))
-    out = od.read_opendata("x.grib2", INIT, 6)
-    assert set(out) == set(od.LEVEL_PARAMS) | set(od.SURFACE_PARAMS)
-    t = out["t"]
-    assert t.shape == (od.PLEV_HPA.size, od.NLAT, od.NLON)
-    # level k holds the message of PLEV_HPA[k] (increasing pressure); column 0 is 0 deg
-    np.testing.assert_array_equal(t[:, 0, 0], od.PLEV_HPA.astype(np.float32))
-    np.testing.assert_array_equal(out["sp"][0, :3], [100000.0, 100000.25, 100000.5])
-
-
-def test_surface_geopotential_at_a_pressure_level_is_that_level_height():
-    """With sp exactly at 850 hPa, phis is the 850 hPa geopotential (gh * G0)."""
-    shape = (od.NLAT, od.NLON)
-    gh = np.stack(
-        [np.full(shape, 16000.0 - 15.0 * lev, np.float32) for lev in od.PLEV_HPA]
+def _array(values: dict[str, float], lat=LAT) -> xr.DataArray:
+    """Each variable constant over the grid (a broadcast view), in the order of
+    ``values``."""
+    names = list(values)
+    data = np.array([values[n] for n in names])[:, None, None]
+    return xr.DataArray(
+        np.broadcast_to(data, (len(names), lat.size, LON.size)),
+        dims=("variable", "lat", "lon"),
+        coords={"variable": names, "lat": lat, "lon": LON},
     )
-    fields = {p: np.zeros((od.PLEV_HPA.size, *shape), np.float32) for p in "tquvw"}
-    fields["t"][:] = 280.0
-    fields["gh"] = gh
-    fields["sp"] = np.full(shape, 85000.0, np.float32)
-    fields["2t"] = np.full(shape, 290.0, np.float32)
-    state = od.hres_state(fields)
-    k850 = int(np.flatnonzero(od.PLEV_HPA == 850)[0])
-    np.testing.assert_allclose(state.sfc["phis"], gh[k850] * od.G0, rtol=1e-6)
-    np.testing.assert_array_equal(state.plev_pa, od.PLEV_HPA * 100.0)
-    assert set(state.atm) == {"T_mid", "qv", "U", "V", "omega"}
+
+
+def test_ifs_variables_are_the_levels_then_the_surface():
+    names = od.ifs_variables()
+    assert names[:3] == ["t50", "t100", "t150"] and names[-2:] == ["sp", "t2m"]
+    assert len(names) == 6 * 13 + 2
+
+
+def test_levels_come_out_in_increasing_pressure():
+    # each value is 1000 * (field number) + level in hPa; the array lists the
+    # surface first, the fields backwards and each field's levels bottom-up
+    levels = [50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000]
+    values = {"t2m": 1.0, "sp": 1e5}
+    values |= {
+        f"{p}{lev}": 1000.0 * "tquvwz".index(p) + lev
+        for p in "zwvuqt"
+        for lev in levels[::-1]
+    }
+    state = od.ifs_state(_array(values))
+    for k, key in enumerate(("T_mid", "qv", "U", "V", "omega")):
+        assert state.atm[key].dtype == np.float32
+        np.testing.assert_array_equal(
+            state.atm[key][:, 7, 9], 1000.0 * k + np.array(levels)
+        )
+    np.testing.assert_array_equal(state.plev_pa, np.array(levels) * 100.0)
+
+
+def test_phis_at_a_pressure_level_is_that_level_height_times_g0():
+    """With sp exactly 850 hPa, phis is ECMWF's 850 hPa geopotential, gh * G0."""
+    gh = {lev: 16000.0 - 15.0 * lev for lev in od.PLEV_HPA}
+    values = {f"z{lev}": gh[lev] * 9.81 for lev in od.PLEV_HPA}  # earth2studio's z
+    values |= {f"{p}{lev}": 280.0 for p in "tquvw" for lev in od.PLEV_HPA}
+    state = od.ifs_state(_array(values | {"sp": 85000.0, "t2m": 290.0}))
+    np.testing.assert_allclose(state.sfc["phis"], gh[850] * 9.80665, rtol=1e-6)
+
+
+def test_south_to_north_latitude_is_refused():
+    values = {name: 1.0 for name in od.ifs_variables()}
+    with pytest.raises(SystemExit):
+        od.ifs_state(_array(values, lat=LAT[::-1]))
