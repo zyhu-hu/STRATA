@@ -13,7 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """The open-data state on a hand-built earth2studio ``IFS_FX`` array: the level order,
-the surface geopotential and the grid check."""
+the surface geopotential and the grid check; the lead the fetch asks for."""
+
+import datetime
+import sys
+import types
 
 import numpy as np
 import pytest
@@ -77,3 +81,25 @@ def test_south_to_north_latitude_is_refused():
     values = {name: 1.0 for name in hres_opendata.ifs_variables()}
     with pytest.raises(ValueError, match="not 90 N 0 E"):
         hres_opendata.ifs_state(_array(values, lat=LAT[::-1]))
+
+
+def test_fetch_asks_earth2studio_for_the_requested_lead(monkeypatch):
+    """A stand-in ``earth2studio.data.IFS_FX`` records the time and lead it is asked
+    for; ``ifs_state`` is not run."""
+    calls = []
+
+    class IFS_FX:
+        def __init__(self, **kwargs):
+            self.client = types.SimpleNamespace()
+
+        def __call__(self, time, lead_time, variables):
+            calls.append((time, lead_time))
+            return xr.DataArray(np.zeros((1, 1)), dims=("time", "lead_time"))
+
+    data = types.ModuleType("earth2studio.data")
+    data.IFS_FX = IFS_FX
+    monkeypatch.setitem(sys.modules, "earth2studio", types.ModuleType("earth2studio"))
+    monkeypatch.setitem(sys.modules, "earth2studio.data", data)
+    monkeypatch.setattr(hres_opendata, "ifs_state", lambda da: da)
+    hres_opendata.fetch_ifs_forecast(np.datetime64("2024-03-06T12"), 18)
+    assert calls == [(datetime.datetime(2024, 3, 6, 12), datetime.timedelta(hours=18))]

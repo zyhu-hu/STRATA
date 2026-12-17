@@ -34,9 +34,9 @@ from screamcast.replay import (
     ReplayStep,
     StepKind,
     analysis_hours,
+    level_ramp_weights,
     replay_plan,
 )
-from screamcast.sht_chunked import gaussian_gain, gaussian_lmax
 from screamcast.window_topology import WindowTileTopology, centered_window
 from tests.toy_cube import cube_area, cube_latlon
 
@@ -137,8 +137,9 @@ def test_uniform_offset_is_added_whole_over_the_window():
     assert torch.count_nonzero(forcing[0, [1, 2, 4]]) == 0
 
 
-@pytest.mark.parametrize("ell,m", [(1, 0), (2, -1), (3, 2), (6, 4)])
-def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m):
+@pytest.mark.parametrize("ell,m,gain", [(0, 0, 1.0), (3, 2, 0.5), (3, -3, 0.5)])
+def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m, gain):
+    """The taper's gain is 1 at degree 0 and 1/2 at degree ELL_HALF (3)."""
     topo = _topology()
     rep = _replay(topo, window_steps=1)
     state = _state()
@@ -147,7 +148,6 @@ def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m):
     driver[1] += y  # U_9
     rep.add_driver(6, _local(topo, driver))
     forcing, _ = rep.increment(_local(topo, state), 6)
-    gain = float(gaussian_gain(gaussian_lmax(ELL_HALF), ELL_HALF)[ell * ell])
     expect = _local(topo, (gain * y)[None])[0, 0].numpy()
     got = forcing[0, 1].numpy()
     # 8 x 8 block means and cube quadrature: a few percent of the harmonic's amplitude
@@ -155,19 +155,35 @@ def test_single_harmonic_comes_back_scaled_by_its_gain(ell, m):
     assert np.abs(forcing[0, 0].numpy()).max() < 0.03 * np.abs(y).max()  # U_8 untouched
 
 
-@pytest.mark.parametrize("window", [None, (2, 1)])
-def test_two_ranks_get_the_single_rank_forcing(monkeypatch, window):
-    """The analysis is a sum over blocks: each rank adds its own and the all-reduce
-    completes it (also for the window indicator of a regional run). The two ranks run
-    in threads; the all-reduce sums their tensors."""
+def test_omega_increment_drops_the_degrees_the_high_pass_removes():
+    """With omega_lmax 3 the omega increment keeps no degree below 3, and degree 3 at
+    gain 1/2."""
+    topo = _topology()
+    rep = _replay(topo, omega_lmax=3, window_steps=1)
     state = _state()
-    driver = state + 0.5 * _harmonic(2, 1)[None] + 1.0
-    single = _topology(window=window)
-    rep = _replay(single, window_steps=1)
-    rep.add_driver(6, _local(single, driver))
-    want, want_stats = rep.increment(_local(single, state), 6)
+    driver = state.copy()
+    low = 1.0 + _harmonic(1, 1) + _harmonic(2, -2)
+    y3 = _harmonic(3, 1)
+    driver[2] += low + y3  # omega_8
+    rep.add_driver(6, _local(topo, driver))
+    forcing, _ = rep.increment(_local(topo, state), 6)
+    expect = _local(topo, (0.5 * y3)[None])[0, 0].numpy()
+    assert np.abs(forcing[0, 2].numpy() - expect).max() < 0.03 * np.abs(y3).max()
 
-    barrier = threading.Barrier(2)
+
+def test_level_ramp_is_full_aloft_and_zero_near_the_surface():
+    """Reference pressure (hyam + hybm) * 1000 hPa; ramp from 800 (1) to 900 hPa (0)."""
+    p_hpa = np.array([100.0, 800.0, 825.0, 850.0, 900.0, 990.0])
+    hyam = np.array([0.1, 0.3, 0.2, 0.05, 0.0, 0.0])
+    weights = level_ramp_weights(hyam, p_hpa / 1e3 - hyam, 800.0, 900.0)
+    np.testing.assert_allclose(weights, [1.0, 1.0, 0.75, 0.5, 0.0, 0.0], atol=1e-12)
+
+
+def _on_two_ranks(monkeypatch, fn) -> dict:
+    """``fn(rank)`` on two ranks in threads, the all-reduce summing their tensors; each
+    rank's return value or exception. A rank that misses a collective makes the other
+    fail at the barrier's timeout instead of hanging."""
+    barrier = threading.Barrier(2, timeout=60)
     slots: list = [None, None]
     who = threading.local()
 
@@ -185,21 +201,57 @@ def test_two_ranks_get_the_single_rank_forcing(monkeypatch, window):
 
     def run(rank):
         who.rank = rank
-        topo = _topology(world_size=2, rank=rank, window=window)
-        r = _replay(topo, window_steps=1)
-        r.add_driver(6, _local(topo, driver))
-        out[rank] = r.increment(_local(topo, state), 6)
+        try:
+            out[rank] = fn(rank)
+        except Exception as e:
+            out[rank] = e
 
     threads = [threading.Thread(target=run, args=(r,)) for r in (0, 1)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=120)
+    return out
+
+
+@pytest.mark.parametrize("window", [None, (2, 1)])
+def test_two_ranks_get_the_single_rank_forcing(monkeypatch, window):
+    """The analysis is a sum over blocks: each rank adds its own and the all-reduce
+    completes it (also for the window indicator of a regional run)."""
+    state = _state()
+    driver = state + 0.5 * _harmonic(2, 1)[None] + 1.0
+    single = _topology(window=window)
+    rep = _replay(single, window_steps=1)
+    rep.add_driver(6, _local(single, driver))
+    want, want_stats = rep.increment(_local(single, state), 6)
+
+    def run(rank):
+        topo = _topology(world_size=2, rank=rank, window=window)
+        r = _replay(topo, window_steps=1)
+        r.add_driver(6, _local(topo, driver))
+        return r.increment(_local(topo, state), 6)
+
+    out = _on_two_ranks(monkeypatch, run)
     got = torch.cat([out[0][0], out[1][0]], dim=2)  # rank 0's tiles, then rank 1's
     torch.testing.assert_close(got, want, rtol=0, atol=1e-5)
     for name in rep.names:
         for rank in (0, 1):
             np.testing.assert_allclose(out[rank][1][name], want_stats[name], rtol=1e-6)
+
+
+def test_a_non_finite_driver_on_one_rank_stops_both(monkeypatch):
+    """Rank 1's tiles (faces 3-5) hold a NaN; rank 0's are finite. Both raise."""
+    driver = _state()
+    driver[0, 5, 0, 0] = np.nan  # U_8, replayed
+
+    def run(rank):
+        topo = _topology(world_size=2, rank=rank)
+        _replay(topo).add_driver(6, _local(topo, driver))
+
+    out = _on_two_ranks(monkeypatch, run)
+    for rank in (0, 1):
+        assert isinstance(out[rank], ValueError), out[rank]
+        assert "non-finite" in str(out[rank])
 
 
 def test_window_brings_a_uniform_offset_back_whole():

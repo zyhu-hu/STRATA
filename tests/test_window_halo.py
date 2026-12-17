@@ -29,7 +29,7 @@ from screamcast.distributed_halo import (
     NormalizedHaloAdjoint,
     TileTopology,
 )
-from screamcast.window_halo import DriverBoundary, WindowHaloPadding
+from screamcast.window_halo import DriverBoundary, WindowHaloPadding, smooth
 from screamcast.window_topology import (
     WINDOW_FACE,
     WindowTileTopology,
@@ -61,10 +61,16 @@ def _single_process(monkeypatch):
     monkeypatch.setattr(torch.distributed, "broadcast", lambda *a, **k: None)
 
 
-def _topology(size: tuple[int, int] | None) -> TileTopology:
+def _topology(size: tuple[int, int] | None, world_size=1, rank=0) -> TileTopology:
     """The topology of an ``N x M``-tile window centered on face 3 (``None``:
     global)."""
-    kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
+    kw = dict(
+        world_size=world_size,
+        rank=rank,
+        face_size=FACE,
+        tile_size=TILE,
+        halo_width=HALO,
+    )
     if size:
         return WindowTileTopology(**kw, window=centered_window(*size, FACE // TILE))
     return TileTopology(**kw)
@@ -93,23 +99,58 @@ def _tiles(field: torch.Tensor, tiles) -> torch.Tensor:
     ).unsqueeze(0)
 
 
-def test_padded_window_tiles_are_cut_out_of_the_face(grid, size):
-    """With the field in the boundary tiles, every padded window tile is the face's
-    field around the tile, bit for bit, and its positions are the grid's."""
-    topo = _topology(size)
+@pytest.mark.parametrize("world_size, rank", [(1, 0), (2, 0), (2, 1)])
+def test_padded_window_tiles_are_cut_out_of_the_face(
+    grid, size, world_size, rank, monkeypatch
+):
+    """On every rank, with the field in the boundary tiles, every padded local tile is
+    the face's field around the tile, bit for bit, and its positions are the grid's.
+    With zero boundary tiles the padding is ``regrid`` (the copy the adjoint
+    transposes) of the window's pixels."""
+    topo = _topology(size, world_size, rank)
     halo = _halo(topo, grid)
     field = torch.randn(3, 6, FACE, FACE)
+    window = _tiles(field, topo.global_tiles)
+
+    def all_gather(tensor_list, x, group=None):  # every rank's tiles, in rank order
+        for t, part in zip(tensor_list, window.chunk(world_size, dim=-3)):
+            t.copy_(part)
+
+    monkeypatch.setattr(torch.distributed, "all_gather", all_gather)
+    x = _tiles(field, topo.local_tiles)
     halo.boundary_source = lambda gathered: _tiles(field, topo.boundary_tiles)
-    padded = halo(_tiles(field, topo.global_tiles))
-    for k, (f, i, j) in enumerate(topo.global_tiles):
+    padded = halo(x)
+    for k, (f, i, j) in enumerate(topo.local_tiles):
         rows = slice(i * TILE - HALO, (i + 1) * TILE + HALO)
         cols = slice(j * TILE - HALO, (j + 1) * TILE + HALO)
         assert torch.equal(padded[0, :, k], field[:, f, rows, cols])
-        on_grid = (f, slice(PAD + rows.start, PAD + rows.stop))
-        assert torch.equal(
-            halo.lat_deg[k],
-            grid[0][(*on_grid, slice(PAD + cols.start, PAD + cols.stop))],
+        on_grid = (
+            f,
+            slice(PAD + rows.start, PAD + rows.stop),
+            slice(PAD + cols.start, PAD + cols.stop),
         )
+        assert torch.equal(halo.lat_deg[k], grid[0][on_grid])
+        assert torch.equal(halo.lon_deg[k], grid[1][on_grid])
+    halo.boundary_source = lambda gathered: torch.zeros(
+        1, 3, len(topo.boundary_tiles), TILE, TILE
+    )
+    regrid = halo.regrid(window.reshape(1, 3, -1)).reshape(padded.shape)
+    assert torch.equal(halo(x), regrid)
+
+
+@pytest.mark.parametrize("n", [2, 4])
+def test_smooth_keeps_a_linear_ramp_between_the_edge_block_centers(n):
+    """The block means of a linear ramp are its values at the block centers, and
+    cell-centered bilinear upsampling gives the ramp back between the first and last
+    block centers (pixels n // 2 to size - 1 - n // 2). A constant stays constant."""
+    H, W = 4 * n, 6 * n
+    rows = torch.arange(H, dtype=torch.float64)[:, None]
+    cols = torch.arange(W, dtype=torch.float64)[None, :]
+    ramp = (2.0 * rows - 0.5 * cols + 3.0).expand(2, H, W)
+    inner = (..., slice(n // 2, H - n // 2), slice(n // 2, W - n // 2))
+    torch.testing.assert_close(smooth(ramp, n)[inner], ramp[inner], rtol=0, atol=1e-12)
+    const = torch.full((3, H, W), 1.25)
+    torch.testing.assert_close(smooth(const, n), const, rtol=0, atol=1e-6)
 
 
 def test_the_window_halo_adjoint_is_the_transpose_and_drops_the_boundary(grid, size):

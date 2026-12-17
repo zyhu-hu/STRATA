@@ -62,14 +62,14 @@ def test_basis_matches_scipy_spherical_harmonics():
 
 
 def test_analysis_inverts_synthesis_in_any_chunking():
-    lmax = 10
+    """882 points: one chunk by default, four of 256 (the smallest chunk) with a tiny
+    ``max_basis_elems``."""
+    lmax = 20
     colat, lon, weight = gauss_grid(lmax)
     gen = torch.Generator().manual_seed(1)
     coeffs = torch.randn(3, n_modes(lmax), dtype=torch.float64, generator=gen)
     field = sh_synthesis(coeffs, colat, lon, lmax)
     whole = sh_analysis(field, colat, lon, weight, lmax)
-    chunked = sh_analysis(
-        field, colat, lon, weight, lmax, max_basis_elems=300 * n_modes(lmax)
-    )
-    np.testing.assert_allclose(whole.numpy(), coeffs.numpy(), atol=2e-5)
-    np.testing.assert_allclose(chunked.numpy(), whole.numpy(), atol=1e-9)
+    chunked = sh_analysis(field, colat, lon, weight, lmax, max_basis_elems=1)
+    for got in (whole, chunked):  # float32 bases: chunking changes the rounding
+        np.testing.assert_allclose(got.numpy(), coeffs.numpy(), atol=2e-5)

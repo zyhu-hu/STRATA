@@ -21,6 +21,8 @@ import numpy as np
 import pytest
 
 from screamcast.grid_rotation import GridRotation, center_rotation
+from screamcast.window_topology import WINDOW_FACE
+from tests.toy_cube import cube_latlon
 
 CENTERS = [(19.1417, -45.0), (-35.0, 150.0), (60.0, 179.5), (0.0, -90.0), (84.0, 10.0)]
 
@@ -84,4 +86,14 @@ def test_points_stored_in_a_file_are_moved_and_keep_units_and_dtype():
     assert rad_lon.min() < 0.0  # signed longitudes stay signed
     np.testing.assert_allclose(
         _xyz(np.degrees(rad_lat), np.degrees(rad_lon)), want, atol=1e-12
+    )
+
+
+def test_to_center_puts_the_window_face_center_on_the_center():
+    """On the toy cube (ne1024pg2's face layout) the center of face 3, the window face,
+    is (0, -90)."""
+    lat, lon = (a.double().numpy().ravel() for a in cube_latlon(8, 0))
+    rotation = GridRotation.to_center(lat, lon, KIRK, WINDOW_FACE)
+    np.testing.assert_allclose(
+        rotation.matrix @ _xyz(0.0, -90.0), _xyz(*KIRK), atol=1e-12
     )

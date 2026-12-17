@@ -20,7 +20,9 @@ import numpy as np
 import torch
 import zarr
 
+from screamcast.window_topology import WindowTileTopology
 from screamcast.zarr_writer import (
+    FaceZarrWriteStep,
     ZarrWriter,
     _split_variable_levels,
     partition_grouped_variables,
@@ -420,3 +422,35 @@ def test_queue_backpressure():
 
     for step in range(N_STEPS):
         assert np.all(store["V"][0, step, 0, 0:TILE, 0:TILE] == float(step))
+
+
+def test_window_writer_puts_the_window_where_it_lies_on_the_face():
+    """A 2 x 1-tile window whose first row (1) and column (2) differ, on a face of
+    4 x 4 tiles: the store holds the window's pixels at their place on face 3 and its
+    fill value everywhere else."""
+    n = 4 * TILE
+    topo = WindowTileTopology(
+        world_size=1,
+        rank=0,
+        face_size=n,
+        tile_size=TILE,
+        halo_width=1,
+        window=(3, 1, 3, 2, 3),
+    )
+    store = zarr.open_group(zarr.storage.MemoryStore(), mode="w")
+    store.create_array("U", shape=(1, 1, 2, 6, n, n), dtype="f4", fill_value=np.nan)
+    store.create_array("PS", shape=(1, 1, 6, n, n), dtype="f4", fill_value=np.nan)
+    writer = FaceZarrWriteStep(
+        output_steps=1,
+        topology=topo,
+        grouped_variables=_split_variable_levels(["U_0", "U_1", "PS"]),
+        store=store,
+    )
+    field = torch.randn(1, 3, 6, n, n)
+    writer(0, topo.faces_to_local_tiles(field))
+    writer.close()
+    want = np.full((3, 6, n, n), np.nan, np.float32)
+    rows, cols = slice(TILE, 3 * TILE), slice(2 * TILE, 3 * TILE)
+    want[:, 3, rows, cols] = field[0, :, 3, rows, cols].numpy()
+    np.testing.assert_array_equal(store["U"][0, 0], want[:2])
+    np.testing.assert_array_equal(store["PS"][0, 0], want[2])
