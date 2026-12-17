@@ -178,16 +178,18 @@ several times the per-step times above.
 - `RegionalTileTopology` (`screamcast/regional_topology.py`), the `TileTopology` of a
   window, predicts only the window's tiles and spreads them over the ranks.
   `boundary_tiles` is the one-tile frame around them, on the same face.
-- The halo exchange is the global one with its KNN source indices remapped onto the
-  window and boundary tiles, so with the true state in the boundary tiles every padded
-  window tile is the global run's, bit for bit (`tests/test_regional.py`). The KNN
-  interpolation works on distances on the sphere, so a rotated grid gives the window
-  the same halo.
+- The halo exchange (`RegionalHaloPadding`, `screamcast/regional.py`) copies pixels:
+  the window and its boundary tiles lie inside one face, so each padded window tile is
+  cut out of the all-gathered window tiles and the boundary tiles. The global halo
+  exchange interpolates between faces with four neighbours, which also blends a few
+  parts in ten thousand of the neighbouring pixels into a halo pixel of the same face;
+  the window's copy does not.
 - The halo adjoint drops the contributions of predictions made over the boundary tiles,
   which are never predicted; points next to the window edge are normalised by the
   window's own weights, so a constant field still round-trips.
-- With the global run's own states as the driver (no smoothing), the window reproduces
-  the global run (`test_a_perfect_boundary_reproduces_the_global_run`).
+- With the states of a global run as the driver (no smoothing), the window reproduces
+  that run to rounding when the global halo also copies the nearest point
+  (`test_a_perfect_boundary_reproduces_the_global_run`).
 
 ## Limitations
 

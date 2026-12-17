@@ -26,6 +26,7 @@ import torch
 
 from screamcast.distributed_halo import (
     DistributedTileKNNHaloPadding_AllGather,
+    NormalizedHaloAdjoint,
     TileTopology,
 )
 from screamcast.regional import DriverBoundary, RegionalHaloPadding
@@ -70,15 +71,14 @@ def _topology(size: tuple[int, int] | None) -> TileTopology:
 
 
 def _halo(topology, grid):
+    """The window's halo exchange, or for a global topology the KNN halo with one
+    neighbour, which copies the points of a tile's own face."""
     lat, lon = grid
-    regional = isinstance(topology, RegionalTileTopology)
-    halo = RegionalHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
-    return halo.from_padded_face_grid(
-        topology=topology,
-        lon=lon,
-        lat=lat,
-        pad_width_data=PAD,
-        device=torch.device("cpu"),
+    kw = dict(lon=lon, lat=lat, pad_width_data=PAD, device=torch.device("cpu"))
+    if isinstance(topology, RegionalTileTopology):
+        return RegionalHaloPadding.from_padded_face_grid(topology=topology, **kw)
+    return DistributedTileKNNHaloPadding_AllGather.from_padded_face_grid(
+        topology=topology, k=1, **kw
     )
 
 
@@ -91,6 +91,49 @@ def _tiles(field: torch.Tensor, tiles) -> torch.Tensor:
         ],
         dim=1,
     ).unsqueeze(0)
+
+
+def test_padded_window_tiles_are_cut_out_of_the_face(grid, size):
+    """With the field in the boundary tiles, every padded window tile is the face's
+    field around the tile, bit for bit, and its positions are the grid's."""
+    topo = _topology(size)
+    halo = _halo(topo, grid)
+    field = torch.randn(3, 6, FACE, FACE)
+    halo.boundary_source = lambda gathered: _tiles(field, topo.boundary_tiles)
+    padded = halo(_tiles(field, topo.global_tiles))
+    for k, (f, i, j) in enumerate(topo.global_tiles):
+        rows = slice(i * TILE - HALO, (i + 1) * TILE + HALO)
+        cols = slice(j * TILE - HALO, (j + 1) * TILE + HALO)
+        assert torch.equal(padded[0, :, k], field[:, f, rows, cols])
+        on_grid = (f, slice(PAD + rows.start, PAD + rows.stop))
+        assert torch.equal(
+            halo.lat_deg[k],
+            grid[0][(*on_grid, slice(PAD + cols.start, PAD + cols.stop))],
+        )
+
+
+def test_the_window_halo_adjoint_is_the_transpose_and_drops_the_boundary(grid, size):
+    """<A x, y> = <x, A^T y> for the copy A of the window's pixels into the padded
+    tiles; the normalized adjoint returns a constant unchanged, and returns nothing
+    for what lies over the boundary tiles."""
+    topo = _topology(size)
+    halo = _halo(topo, grid)
+    unpad = NormalizedHaloAdjoint(halo)
+    p = topo.padded_tile_size
+    x = torch.randn(1, 2, topo.tiles_per_rank, TILE, TILE, dtype=torch.float64)
+    y = torch.randn(1, 2, topo.tiles_per_rank, p, p)
+    ax = halo.regrid(x.reshape(1, 2, -1)).reshape(y.shape)
+    aty = (unpad(y) * unpad.weights).double()
+    torch.testing.assert_close((ax * y).sum(), (x * aty).sum(), rtol=1e-5, atol=0)
+    out = unpad(torch.full_like(y, 7.25))
+    torch.testing.assert_close(out, torch.full_like(out, 7.25), rtol=1e-6, atol=0)
+    # padded tiles that are 1 over the boundary tiles and 0 over the window
+    halo.boundary_source = lambda gathered: torch.ones(
+        1, 2, len(topo.boundary_tiles), TILE, TILE
+    )
+    over_boundary = halo(torch.zeros(1, 2, topo.tiles_per_rank, TILE, TILE))
+    assert over_boundary.sum() > 0
+    assert torch.count_nonzero(unpad(over_boundary)) == 0
 
 
 def test_window_tiles_center_the_window_on_face_3():
@@ -216,4 +259,5 @@ def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
     for h in range(3):
         boundary.set_time(float(h))
         x = r_topo.crop(model(r_halo(x)))
-        torch.testing.assert_close(x, states[h + 1][:, :, index], rtol=0, atol=1e-5)
+        # to rounding: the boundary is IC + (driver - driver at t0), not the driver
+        torch.testing.assert_close(x, states[h + 1][:, :, index], rtol=0, atol=1e-6)

@@ -207,11 +207,7 @@ class TileTopology:
 
 
 class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
-    """Materialize halo-padded local tiles from distributed interior tiles.
-
-    A subclass may read source points beyond the predicted tiles: ``source_tiles``,
-    ``extend_sources`` and ``n_src``.
-    """
+    """Materialize halo-padded local tiles from distributed interior tiles."""
 
     def __init__(
         self,
@@ -226,20 +222,6 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
         self.regrid = regrid
         self.register_buffer("lat_deg", lat_deg, persistent=False)
         self.register_buffer("lon_deg", lon_deg, persistent=False)
-
-    @property
-    def n_src(self) -> int:
-        """Number of source points ``regrid`` reads."""
-        return self.topology.total_tiles * self.topology.tile_size**2
-
-    @staticmethod
-    def source_tiles(topology: TileTopology) -> list[Tile]:
-        """The tiles whose interiors the KNN operator is built over."""
-        return topology.global_tiles
-
-    def extend_sources(self, gathered: torch.Tensor) -> torch.Tensor:
-        """The all-gathered tiles ``(..., n_tiles, ts, ts)`` with any further sources."""
-        return gathered
 
     @classmethod
     def from_padded_face_grid(
@@ -287,7 +269,7 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
                     tile_size=topology.tile_size,
                     pad_width_data=pad_width_data,
                 ).flatten()
-                for tile in cls.source_tiles(topology)
+                for tile in topology.global_tiles
             ]
         )
         src_lat = torch.cat(
@@ -298,7 +280,7 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
                     tile_size=topology.tile_size,
                     pad_width_data=pad_width_data,
                 ).flatten()
-                for tile in cls.source_tiles(topology)
+                for tile in topology.global_tiles
             ]
         )
 
@@ -335,7 +317,7 @@ class DistributedTileKNNHaloPadding_AllGather(torch.nn.Module):
 
         tensor_list = [torch.zeros_like(x) for _ in range(self.topology.world_size)]
         torch.distributed.all_gather(tensor_list, x.contiguous())
-        gathered = self.extend_sources(torch.cat(tensor_list, dim=-3))
+        gathered = torch.cat(tensor_list, dim=-3)
         gathered = gathered.reshape(*shape, -1)
         y = self.regrid(gathered)
         return y.reshape(
@@ -427,7 +409,6 @@ class NormalizedHaloAdjoint(torch.nn.Module):
         padded_size = topology.padded_tile_size
         self._local_src_chunk = topology.tiles_per_rank * topology.tile_size**2
         self._global_src_size = self._local_src_chunk * topology.world_size
-        self._n_src = halo_exchange.n_src  # may include sources that are not predicted
         device = halo_exchange.lon_deg.device
         dtype = halo_exchange.lon_deg.dtype
 
@@ -507,7 +488,7 @@ class NormalizedHaloAdjoint(torch.nn.Module):
                 cotangent = y.detach().clone()
                 primal = torch.zeros(
                     *cotangent.shape[:-1],
-                    self._n_src,
+                    self._global_src_size,
                     device=cotangent.device,
                     dtype=cotangent.dtype,
                 )
@@ -519,7 +500,7 @@ class NormalizedHaloAdjoint(torch.nn.Module):
         self,
         y: torch.Tensor,
     ) -> torch.Tensor:
-        global_adj = self._local_regrid_vjp(y)[..., : self._global_src_size]
+        global_adj = self._local_regrid_vjp(y)
         return self._reduce_scatter_local_shard(global_adj)
 
     def forward(self, padded: torch.Tensor) -> torch.Tensor:

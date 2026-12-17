@@ -36,86 +36,148 @@ from typing import Callable, TypeAlias
 import torch
 import torch.nn.functional as F
 
-from screamcast.distributed_halo import DistributedTileKNNHaloPadding_AllGather, Tile
 from screamcast.regional_topology import RegionalTileTopology
 
 BoundarySource: TypeAlias = Callable[[torch.Tensor], torch.Tensor]
 
 
-class RegionalHaloPadding(DistributedTileKNNHaloPadding_AllGather):
-    """The halo exchange of a ``RegionalTileTopology``.
+class _WindowGather(torch.nn.Module):
+    """``x[..., index] * mask``: the padded tiles as a linear map of the window's
+    pixels alone (halo targets in the boundary tiles get zero). ``NormalizedHaloAdjoint``
+    transposes it."""
 
-    Its sources are the window's tiles followed by the boundary tiles. The boundary
-    values come from ``boundary_source``, called with the all-gathered window tiles
-    ``(..., n_window, ts, ts)`` and returning ``(..., n_boundary, ts, ts)``; it must be
-    set before the first call. The KNN operator is built over every tile of the cube
-    and its source indices are then remapped onto these sources, so the halo is the
-    full-cube halo bit for bit (a KD-tree over fewer sources could break distance ties
-    differently).
+    def __init__(self, index: torch.Tensor, mask: torch.Tensor) -> None:
+        super().__init__()
+        self.register_buffer("index", index, persistent=False)
+        self.register_buffer("mask", mask, persistent=False)
 
-    ``NormalizedHaloAdjoint`` drops what the transpose returns to the boundary tiles,
-    which are not predicted, and builds its weights the same way: points next to the
-    boundary tiles are normalized by the weights of the window's tiles alone, and a
-    constant field still round-trips.
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x[..., self.index] * self.mask.to(x.dtype)
+
+
+class RegionalHaloPadding(torch.nn.Module):
+    """The halo exchange of a ``RegionalTileTopology``: a copy of pixels on one face.
+
+    The window and its boundary tiles lie inside one cube face, so every pixel of a
+    padded tile is a pixel of the window or of a boundary tile: no interpolation
+    between faces is needed. The window's tiles are all-gathered, the boundary tiles
+    come from ``boundary_source`` (called with the gathered tiles ``(..., n_window, ts,
+    ts)``, returning ``(..., n_boundary, ts, ts)``; set it before the first call), and
+    each padded tile is cut out of them.
+
+    ``regrid`` is the same copy restricted to the window's pixels;
+    ``distributed_halo.NormalizedHaloAdjoint`` takes this object as its halo exchange
+    and transposes ``regrid``, so what the adjoint would return to the boundary tiles,
+    which are not predicted, is dropped and points next to them are normalized by the
+    weights of the window's tiles alone.
     """
 
-    boundary_source: BoundarySource | None = None
-
-    @property
-    def n_src(self) -> int:
-        t = self.topology
-        return (t.total_tiles + len(t.boundary_tiles)) * t.tile_size**2
-
-    @staticmethod
-    def source_tiles(topology: RegionalTileTopology) -> list[Tile]:
-        return topology.full_cube_tiles
+    def __init__(
+        self,
+        *,
+        topology: RegionalTileTopology,
+        lat_deg: torch.Tensor,
+        lon_deg: torch.Tensor,
+    ) -> None:
+        super().__init__()
+        self.topology = topology
+        self.boundary_source: BoundarySource | None = None
+        index = _halo_sources(topology)
+        in_window = index < topology.total_tiles * topology.tile_size**2
+        self.regrid = _WindowGather(
+            torch.where(in_window, index, 0), in_window.to(torch.float32)
+        )
+        self.register_buffer("index", index, persistent=False)
+        self.register_buffer("lat_deg", lat_deg, persistent=False)
+        self.register_buffer("lon_deg", lon_deg, persistent=False)
 
     @classmethod
     def from_padded_face_grid(
-        cls, *, topology: RegionalTileTopology, **kwargs
+        cls,
+        *,
+        topology: RegionalTileTopology,
+        lon: torch.Tensor,
+        lat: torch.Tensor,
+        pad_width_data: int,
+        device: torch.device,
     ) -> RegionalHaloPadding:
-        halo = super().from_padded_face_grid(topology=topology, **kwargs)
-        index = halo.regrid.index
-        index.copy_(_remap_to_sources(index.cpu(), topology).to(index.device))
-        return halo
+        """Build the halo exchange; ``lon``/``lat`` are the face grids ``(6, n, n)``,
+        each face padded by ``pad_width_data`` cells, from which the positions of the
+        padded local tiles are cut."""
+        ts, halo = topology.tile_size, topology.halo_width
 
-    def extend_sources(self, gathered: torch.Tensor) -> torch.Tensor:
+        def padded_tiles(x: torch.Tensor) -> torch.Tensor:
+            return torch.stack(
+                [
+                    x[
+                        face,
+                        pad_width_data
+                        + i * ts
+                        - halo : pad_width_data
+                        + (i + 1) * ts
+                        + halo,
+                        pad_width_data
+                        + j * ts
+                        - halo : pad_width_data
+                        + (j + 1) * ts
+                        + halo,
+                    ]
+                    for face, i, j in topology.local_tiles
+                ]
+            )
+
+        return cls(
+            topology=topology, lat_deg=padded_tiles(lat), lon_deg=padded_tiles(lon)
+        ).to(device)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        topology = self.topology
+        *lead, tiles_per_rank, nx, ny = x.shape
+        if (tiles_per_rank, nx, ny) != (
+            topology.tiles_per_rank,
+            topology.tile_size,
+            topology.tile_size,
+        ):
+            raise ValueError(
+                f"expected {topology.tiles_per_rank} local tiles of "
+                f"{topology.tile_size} x {topology.tile_size}, got {tuple(x.shape[-3:])}"
+            )
         if self.boundary_source is None:
             raise ValueError("a regional halo exchange needs a boundary_source")
+        tensor_list = [torch.zeros_like(x) for _ in range(topology.world_size)]
+        torch.distributed.all_gather(tensor_list, x.contiguous())
+        gathered = torch.cat(tensor_list, dim=-3)
         values = self.boundary_source(gathered)
-        *lead, _, nx, ny = gathered.shape
-        expected = (*lead, len(self.topology.boundary_tiles), nx, ny)
+        expected = (*lead, len(topology.boundary_tiles), nx, ny)
         if values.shape != expected:
             raise ValueError(
                 f"boundary_source returned {tuple(values.shape)}, expected {expected}"
             )
-        return torch.cat([gathered, values.to(gathered.dtype)], dim=-3)
+        sources = torch.cat([gathered, values.to(gathered.dtype)], dim=-3)
+        padded = sources.reshape(*lead, -1)[..., self.index]
+        size = topology.padded_tile_size
+        return padded.reshape(*lead, tiles_per_rank, size, size)
 
 
-def _remap_to_sources(
-    index: torch.Tensor, topology: RegionalTileTopology
-) -> torch.Tensor:
-    """Map full-cube KNN source indices onto the sources of ``RegionalHaloPadding``
-    (the window's tiles, then the boundary tiles).
-
-    Raises if a halo target of a window tile reads a source outside those tiles,
-    i.e. if the boundary tiles are too thin for the halo.
-    """
-    npix = topology.tile_size**2
-    slot = {
-        tile: k
-        for k, tile in enumerate(topology.global_tiles + topology.boundary_tiles)
-    }
-    lookup = torch.tensor(
-        [slot.get(tile, -1) for tile in topology.full_cube_tiles], dtype=torch.long
-    )
-    tile_slot = lookup[index // npix]
-    if (tile_slot < 0).any():
-        raise ValueError(
-            f"{int((tile_slot < 0).sum())} halo sources lie outside the window's "
-            "tiles and their boundary tiles"
-        )
-    return tile_slot * npix + index % npix
+def _halo_sources(topology: RegionalTileTopology) -> torch.Tensor:
+    """For every pixel of the padded local tiles (tile-major, then row-major), its
+    position in the source vector: the pixels of the window's tiles in
+    ``global_tiles`` order, then those of the boundary tiles, each tile row-major."""
+    ts, halo = topology.tile_size, topology.halo_width
+    if halo > ts:
+        raise ValueError(f"halo {halo} is wider than the one-tile boundary ({ts} px)")
+    slot = torch.full((topology.tiles_per_dim, topology.tiles_per_dim), -1)
+    for k, (_, i, j) in enumerate(topology.global_tiles + topology.boundary_tiles):
+        slot[i, j] = k
+    offsets = torch.arange(-halo, ts + halo)
+    index = []
+    for _, i, j in topology.local_tiles:
+        rows, cols = i * ts + offsets, j * ts + offsets  # pixels of the face
+        tile = slot[(rows // ts)[:, None], (cols // ts)[None, :]]
+        if (tile < 0).any():
+            raise ValueError("a halo pixel lies outside the window and its boundary")
+        index.append(tile * ts**2 + (rows % ts)[:, None] * ts + (cols % ts)[None, :])
+    return torch.stack(index).flatten()
 
 
 def smooth(box: torch.Tensor, n: int) -> torch.Tensor:
