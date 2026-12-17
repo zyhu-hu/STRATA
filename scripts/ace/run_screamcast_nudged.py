@@ -96,11 +96,7 @@ from screamcast.regional_averages import (
     load_grid_area_face,
     load_landfrac_face,
 )
-from screamcast.regional_topology import (
-    RegionalTileTopology,
-    centred_region,
-    parse_region_tiles,
-)
+from screamcast.regional_topology import RegionalTileTopology
 from screamcast.replay import Replay
 from screamcast.rotation import rotate_stored, rotation_matrix, rotation_of
 from screamcast.sht_omega_filter import DistributedSHTHighpass
@@ -981,9 +977,6 @@ def main() -> None:
 
     regional = args.region_tiles is not None
     if regional:
-        region = centred_region(
-            *parse_region_tiles(args.region_tiles), 1024 * 2 // tile_size
-        )
         if correction != "none":
             raise ValueError("--region-tiles needs --correction none")
         if args.pressure_levels is not None:
@@ -1069,12 +1062,12 @@ def main() -> None:
         halo_width=args.halo_width,
     )
     if regional:
-        topology = RegionalTileTopology(**topology_args, region=region)
+        topology = RegionalTileTopology.centred(args.region_tiles, **topology_args)
         logger.info(
             "REGIONAL window --region-tiles %s (face, rows, cols: %s): %d tiles, "
             "%d boundary tiles",
             args.region_tiles,
-            region,
+            topology.region,
             topology.total_tiles,
             len(topology.boundary_tiles),
         )
@@ -1249,7 +1242,7 @@ def main() -> None:
         "tile_jitter": args.tile_jitter,
         "tile_jitter_mode": args.tile_jitter_mode if args.tile_jitter > 0 else None,
         "region_tiles": args.region_tiles,
-        "region": ",".join(str(v) for v in region) if regional else None,
+        "region": ",".join(str(v) for v in topology.region) if regional else None,
         **rotation,
         "driver_stores": list(args.driver_stores or []),
         "replay": args.replay,

@@ -18,7 +18,8 @@
 of a window, a rectangle of tiles whose one-tile frame of boundary tiles lies on the same
 face.
 ``centred_region`` places an ``N x M``-tile window around the centre of ``WINDOW_FACE``,
-which the rotated grid of ``screamcast.rotation`` puts on the window's centre.
+which the rotated grid of ``screamcast.rotation`` puts on the window's centre;
+``RegionalTileTopology.centred`` is the topology of that window.
 """
 
 from __future__ import annotations
@@ -90,6 +91,15 @@ class RegionalTileTopology(TileTopology):
                 f"one face of {self.tiles_per_dim} x {self.tiles_per_dim} tiles"
             )
         super().__post_init__()
+
+    @classmethod
+    def centred(cls, tiles: str, **kwargs) -> RegionalTileTopology:
+        """The topology of the ``"N,M"``-tile window (``--region-tiles``) centred on
+        ``WINDOW_FACE`` (``centred_region``); ``kwargs`` are the ``TileTopology``
+        arguments."""
+        tiles_per_dim = kwargs["face_size"] // kwargs["tile_size"]
+        region = centred_region(*parse_region_tiles(tiles), tiles_per_dim)
+        return cls(**kwargs, region=region)
 
     @property
     def total_tiles(self) -> int:

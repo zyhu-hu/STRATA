@@ -170,6 +170,14 @@ def test_region_tiles_centre_the_window_on_face_3():
         parse_region_tiles("4")
 
 
+def test_the_centred_topology_parses_region_tiles():
+    kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
+    topology = RegionalTileTopology.centred("3,1", **kw)
+    assert topology.region == centred_region(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
+    with pytest.raises(ValueError, match="N,M"):
+        RegionalTileTopology.centred("4", **kw)
+
+
 def test_an_odd_window_sits_half_a_tile_south_and_west_of_the_centre(grid):
     """On the grid (rows north, columns east on face 3), the centre of a 3 x 3 window
     lies south and west of the face centre."""
