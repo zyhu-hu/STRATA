@@ -73,5 +73,5 @@ def test_phis_at_a_pressure_level_is_that_level_height_times_g0():
 
 def test_south_to_north_latitude_is_refused():
     values = {name: 1.0 for name in od.ifs_variables()}
-    with pytest.raises(SystemExit):
+    with pytest.raises(ValueError, match="not 90 N 0 E"):
         od.ifs_state(_array(values, lat=LAT[::-1]))

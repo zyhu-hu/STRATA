@@ -14,7 +14,7 @@
 # limitations under the License.
 """Replay (incremental analysis update): the schedule, the increment and its execution.
 
-The increment tests run on the gnomonic toy cube of ``test_regional`` and check closed
+The increment tests run on the gnomonic toy cube of ``tests/toy_cube.py`` and check closed
 forms the code never sees: a uniform offset comes back whole, a single spherical
 harmonic (evaluated with scipy) comes back scaled by the taper's gain at its degree, and
 a run split over two ranks gets the same forcing as a single-rank run. The executor test
@@ -38,7 +38,7 @@ from screamcast.replay import (
     replay_plan,
 )
 from screamcast.sht_chunked import gaussian_gain, gaussian_lmax
-from tests.test_regional import _cube_area, _cube_latlon
+from tests.toy_cube import cube_area, cube_latlon
 
 FACE, TILE = 96, 24  # 4 x 4 tiles per face: windows of up to 2 x 2 tiles
 IN_VARS = ["U_8", "U_9", "omega_8", "T_2m", "coszr"]
@@ -83,13 +83,13 @@ def _replay(
     driver_hours=frozenset({6, 12, 18}),
     **kwargs,
 ) -> Replay:
-    lat, lon = (a.numpy() for a in _cube_latlon(FACE, 0))
+    lat, lon = (a.numpy() for a in cube_latlon(FACE, 0))
     return Replay(
         in_vars=IN_VARS,
         replay_vars=["U", "omega", "T_2m"],
         lat_face=lat,
         lon_face=lon,
-        area_face=_cube_area(FACE),
+        area_face=cube_area(FACE),
         topology=topology,
         ell_half=ELL_HALF,
         window_steps=window_steps,
@@ -109,7 +109,7 @@ def _local(topology, faces: np.ndarray) -> torch.Tensor:
 def _harmonic(ell: int, m: int) -> np.ndarray:
     """Real orthonormal Y_lm on the toy cube's pixels, from scipy (Condon-Shortley
     phase removed, the module's convention)."""
-    lat, lon = (np.deg2rad(a.double().numpy()) for a in _cube_latlon(FACE, 0))
+    lat, lon = (np.deg2rad(a.double().numpy()) for a in cube_latlon(FACE, 0))
     y = scipy.special.sph_harm_y(ell, abs(m), np.pi / 2 - lat, lon)
     if m == 0:
         return y.real

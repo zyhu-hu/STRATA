@@ -63,12 +63,12 @@ from screamcast.initial_conditions.fast_ic import (
     ChunkWriter,
     PressureLevelState,
     _check_grid,
-    _lower_priority,
     build_ic,
     check_store_layout,
     load_map,
     load_vert,
     log,
+    lower_priority,
     remap_horizontal,
 )
 from screamcast.initial_conditions.ic_store import (
@@ -270,7 +270,7 @@ def main() -> None:
     vert, p0 = load_vert(args.vert)
     out = os.path.join(args.out_dir, zarr_name(args.tag))
     os.makedirs(args.out_dir, exist_ok=True)
-    with ThreadPoolExecutor(args.write_workers, initializer=_lower_priority) as writers:
+    with ThreadPoolExecutor(args.write_workers, initializer=lower_priority) as writers:
         writer = ChunkWriter(
             out,
             NCOL,

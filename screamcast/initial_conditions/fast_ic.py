@@ -578,7 +578,7 @@ class ChunkWriter:
         validate_zarr(self.out_path, self.timestamp)
 
 
-def _lower_priority() -> None:
+def lower_priority() -> None:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
 
 
@@ -638,7 +638,7 @@ def main() -> None:
 
     background = ThreadPoolExecutor(2)
     # the zstd threads would otherwise starve the thread launching GPU kernels
-    writers = ThreadPoolExecutor(args.write_workers, initializer=_lower_priority)
+    writers = ThreadPoolExecutor(args.write_workers, initializer=lower_priority)
     # finishing one store (its last chunks, consolidation and read-back) overlaps
     # the next IC's GPU work
     closer = ThreadPoolExecutor(1)

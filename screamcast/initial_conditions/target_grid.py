@@ -144,7 +144,7 @@ def _native_statics(
     }
     for name, arr in statics.items():
         if arr.shape != (NCOL,):
-            raise SystemExit(f"{name} shape {arr.shape}, expected {(NCOL,)}")
+            raise ValueError(f"{name} shape {arr.shape}, expected {(NCOL,)}")
     return statics, lat_deg, lon_deg
 
 
@@ -162,7 +162,7 @@ def native_grid(
     statics, lat_deg, lon_deg = _native_statics(latlon, phis, scream_ref)
     map_matrix = load_map(map_path, device)
     if map_matrix.shape != (NCOL, n_src):
-        raise SystemExit(f"map shape {tuple(map_matrix.shape)} != the source grid")
+        raise ValueError(f"map shape {tuple(map_matrix.shape)} != the source grid")
     remap = partial(remap_horizontal, map_matrix, rows_per_chunk=rows_per_chunk)
     return TargetGrid(statics, lat_deg, lon_deg, remap, {})
 

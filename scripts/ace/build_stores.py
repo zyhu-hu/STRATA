@@ -74,10 +74,10 @@ from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
     ARCO_ERA5,
     PressureLevelState,
-    _lower_priority,
     fetch_era5_arco,
     load_vert,
     log,
+    lower_priority,
 )
 from screamcast.initial_conditions.hres_ic import (
     WB2_HRES_FORECAST,
@@ -194,23 +194,31 @@ def main() -> None:
     start = time.perf_counter()
 
     files = {"latlon": args.latlon, "phis": args.phis, "scream_ref": args.scream_ref}
-    if args.center is None:
-        grid = native_grid(
-            args.map,
-            **files,
-            device=device,
-            n_src=NLAT * NLON,
-            rows_per_chunk=args.rows_per_chunk,
-        )
-    else:
-        center = parse_center(args.center)
-        grid = rotated_grid(center, **files, device=device, nlat=NLAT, nlon=NLON)
+    try:
+        if args.center is None:
+            grid = native_grid(
+                args.map,
+                **files,
+                device=device,
+                n_src=NLAT * NLON,
+                rows_per_chunk=args.rows_per_chunk,
+            )
+        else:
+            center = parse_center(args.center)
+            grid = rotated_grid(center, **files, device=device, nlat=NLAT, nlon=NLON)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     vert, p0 = load_vert(args.vert)
     os.makedirs(args.out_dir, exist_ok=True)
-    with ThreadPoolExecutor(args.write_workers, initializer=_lower_priority) as writers:
+    with ThreadPoolExecutor(args.write_workers, initializer=lower_priority) as writers:
         for lead in sorted(args.leads):
             valid = str(np.datetime64(init + np.timedelta64(lead, "h"), "s"))
-            state, origin = fetch(args.source, init, lead, valid, args.fetch_workers)
+            try:
+                state, origin = fetch(
+                    args.source, init, lead, valid, args.fetch_workers
+                )
+            except ValueError as e:
+                raise SystemExit(str(e)) from None
             out = os.path.join(
                 args.out_dir, zarr_name(f"{args.tag_prefix}_f{lead:03d}")
             )

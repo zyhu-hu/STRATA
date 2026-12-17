@@ -21,7 +21,6 @@ centered on face 3 (``--window-tiles``). The expectations are a closed-form blen
 the drivers and equality with a global run.
 """
 
-import numpy as np
 import pytest
 import torch
 
@@ -36,6 +35,7 @@ from screamcast.regional_topology import (
     centered_window,
     parse_window_tiles,
 )
+from tests.toy_cube import cube_latlon
 
 FACE, TILE, HALO, PAD = 192, 32, 4, 8  # 6 x 6 tiles per face
 SIZES = [(4, 4), (3, 2), (1, 4)]
@@ -46,43 +46,9 @@ def size(request):
     return request.param
 
 
-def _cube_latlon(n: int, pad: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Gnomonic equiangular cube, cell centers, each face extended by ``pad`` cells."""
-    a = (np.arange(-pad, n + pad) + 0.5) * (np.pi / 2 / n) - np.pi / 4
-    X, Y = np.meshgrid(np.tan(a), np.tan(a), indexing="ij")
-    axes = [  # (normal, row direction, column direction) per face, as ne1024pg2
-        ((1, 0, 0), (0, 0, 1), (0, 1, 0)),
-        ((0, 1, 0), (0, 0, 1), (-1, 0, 0)),
-        ((-1, 0, 0), (0, 0, 1), (0, -1, 0)),
-        ((0, -1, 0), (0, 0, 1), (1, 0, 0)),
-        ((0, 0, -1), (1, 0, 0), (0, 1, 0)),
-        ((0, 0, 1), (-1, 0, 0), (0, 1, 0)),
-    ]
-    lat, lon = [], []
-    for nrm, u, v in axes:
-        p = np.asarray(nrm)[:, None, None] + X * np.asarray(u)[:, None, None]
-        p = p + Y * np.asarray(v)[:, None, None]
-        p /= np.linalg.norm(p, axis=0)
-        lat.append(np.degrees(np.arcsin(p[2])))
-        lon.append(np.degrees(np.arctan2(p[1], p[0])))
-    return (
-        torch.tensor(np.stack(lat), dtype=torch.float32),
-        torch.tensor(np.stack(lon), dtype=torch.float32),
-    )
-
-
-def _cube_area(n: int) -> np.ndarray:
-    """Cell areas (sr) of the equiangular cube: the gnomonic Jacobian, total 4 pi."""
-    a = (np.arange(n) + 0.5) * (np.pi / 2 / n) - np.pi / 4
-    X, Y = np.meshgrid(np.tan(a), np.tan(a), indexing="ij")
-    jac = (1 + X**2) * (1 + Y**2) / (1 + X**2 + Y**2) ** 1.5
-    area = np.broadcast_to(jac, (6, n, n))
-    return area * (4 * np.pi / area.sum())
-
-
 @pytest.fixture(scope="module")
 def grid():
-    return _cube_latlon(FACE, PAD)
+    return cube_latlon(FACE, PAD)
 
 
 @pytest.fixture(autouse=True)

@@ -71,9 +71,9 @@ def ifs_state(da: xr.DataArray) -> PressureLevelState:
     Greenwich) as the ``PressureLevelState`` that ``fast_ic.build_ic`` takes."""
     lat, lon = da["lat"].values, da["lon"].values
     if da.dims != ("variable", "lat", "lon") or (lat.size, lon.size) != (NLAT, NLON):
-        raise SystemExit(f"IFS grid is {dict(da.sizes)}, expected {NLAT}x{NLON}")
+        raise ValueError(f"IFS grid is {dict(da.sizes)}, expected {NLAT}x{NLON}")
     if not lat[0] > lat[-1] or lon[0] != 0.0:
-        raise SystemExit(f"IFS grid starts at {lat[0]} N {lon[0]} E, not 90 N 0 E")
+        raise ValueError(f"IFS grid starts at {lat[0]} N {lon[0]} E, not 90 N 0 E")
 
     def levels(p: str) -> np.ndarray:
         return da.sel(variable=[f"{p}{int(lev)}" for lev in PLEV_HPA]).values
