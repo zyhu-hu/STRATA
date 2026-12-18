@@ -302,13 +302,17 @@ HRES forecast of 2024-10-02 12 UTC to +24 h, for a window centered on 19.14 N 45
 ```bash
 python scripts/ace/build_stores.py \
   --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
-  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
+  --center=19.1417,-45.0 --window-tiles 4,4 --tile-size 128 \
+  --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
   --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
   --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
-For a global run give `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place of
-`--center` (5 native-grid stores took about 2 minutes on one GPU with the downloads;
+`--window-tiles 4,4 --tile-size 128` keeps only what that window reads, the window and
+its boundary tiles, and NaN elsewhere: the stores serve any window that fits inside it
+([`docs/window.md`](docs/window.md#driver-stores)). For a global run give
+`--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place of `--center` and leave out
+`--window-tiles` (5 native-grid stores took about 2 minutes on one GPU with the downloads;
 5 `--center` stores about 2.5 minutes with the files already cached). `--cache` sets
 earth2studio's cache, `EARTH2STUDIO_CACHE`.
 

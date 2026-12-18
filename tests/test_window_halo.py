@@ -33,7 +33,9 @@ from screamcast.window_halo import DriverBoundary, WindowHaloPadding, smooth
 from screamcast.window_topology import (
     WINDOW_FACE,
     WindowTileTopology,
+    centered_outer_box,
     centered_window,
+    check_valid_boxes,
 )
 from tests.toy_cube import cube_latlon
 
@@ -192,6 +194,29 @@ def test_the_centered_topology_holds_the_centered_window():
     kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
     topology = WindowTileTopology.centered(3, 1, **kw)
     assert topology.window == centered_window(3, 1, 6) == (WINDOW_FACE, 1, 4, 2, 3)
+
+
+def test_the_outer_box_of_a_run_without_its_topology(size):
+    kw = dict(world_size=1, rank=0, face_size=FACE, tile_size=TILE, halo_width=HALO)
+    box = centered_outer_box(*size, tile_size=TILE, face_size=FACE)
+    assert box == WindowTileTopology.centered(*size, **kw).outer_pixel_box()
+
+
+def test_a_store_must_hold_the_box_a_run_reads():
+    needed = centered_outer_box(3, 2, tile_size=TILE, face_size=FACE)
+    face, r0, r1, c0, c1 = needed
+    larger = [face, r0 - 1, r1 + 1, c0 - TILE, c1 + TILE]
+    check_valid_boxes({"a": None, "b": list(needed), "c": larger}, needed)
+    check_valid_boxes({"a": None}, None)
+    for i in range(1, 5):  # one side 1 px short
+        smaller = list(needed)
+        smaller[i] += 1 if i % 2 else -1
+        with pytest.raises(ValueError, match="--window-tiles: s holds only"):
+            check_valid_boxes({"s": smaller}, needed)
+    with pytest.raises(ValueError, match="the run needs"):
+        check_valid_boxes({"s": [face - 1, *larger[1:]]}, needed)
+    with pytest.raises(ValueError, match="global run"):
+        check_valid_boxes({"s": larger}, None)
 
 
 class _StencilModel:

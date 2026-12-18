@@ -57,6 +57,42 @@ def centered_window(n_rows: int, n_cols: int, tiles_per_dim: int) -> Window:
     return WINDOW_FACE, i0, i0 + n_rows, j0, j0 + n_cols
 
 
+def centered_outer_box(
+    n_rows: int, n_cols: int, *, tile_size: int, face_size: int
+) -> Window:
+    """``outer_pixel_box()`` of ``WindowTileTopology.centered(n_rows, n_cols, ...)``,
+    without building the topology."""
+    face, i0, i1, j0, j1 = centered_window(n_rows, n_cols, face_size // tile_size)
+    ts = tile_size
+    return face, (i0 - 1) * ts, (i1 + 1) * ts, (j0 - 1) * ts, (j1 + 1) * ts
+
+
+def check_valid_boxes(
+    boxes: dict[str, list[int] | None], needed: Window | None
+) -> None:
+    """Refuse a store that lacks what a run reads. ``boxes``: each store's
+    ``valid_box`` attribute (None: a complete store); ``needed``: the outer pixel box of
+    a window run (``centered_outer_box``), None for a global run."""
+    for path, box in boxes.items():
+        if box is None:
+            continue
+        if needed is None:
+            raise ValueError(
+                f"{path} holds only the box {list(box)} (face, rows, columns in pixels) "
+                "and a global run (no --window-tiles) needs complete stores: rebuild "
+                "it without build_stores.py --window-tiles"
+            )
+        face, r0, r1, c0, c1 = box
+        f, a0, a1, b0, b1 = needed
+        if not (f == face and r0 <= a0 and a1 <= r1 and c0 <= b0 and b1 <= c1):
+            raise ValueError(
+                f"--window-tiles: {path} holds only the box {list(box)} (face, rows, "
+                f"columns in pixels); the run needs {list(needed)}: rebuild it with "
+                "build_stores.py --window-tiles and --tile-size whose box covers this "
+                "run's, or without --window-tiles"
+            )
+
+
 @dataclass(frozen=True, kw_only=True)
 class WindowTileTopology(TileTopology):
     """A ``TileTopology`` restricted to a window: only the tiles of ``window`` (``(face,

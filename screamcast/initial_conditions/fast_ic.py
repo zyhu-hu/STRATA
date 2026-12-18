@@ -571,7 +571,8 @@ class ChunkWriter:
 
         def read_back(name: str) -> None:
             got = check[name][(0, 0) if name in VARS_3D else ...]
-            if not np.array_equal(np.asarray(got).ravel(), self.first[name]):
+            got = np.asarray(got).ravel()  # NaN outside a window-only store's box
+            if not np.array_equal(got, self.first[name], equal_nan=True):
                 raise SystemExit(f"{name} chunk read back from {self.out_path} differs")
 
         list(self.pool.map(read_back, self.arrays))

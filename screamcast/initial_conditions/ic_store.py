@@ -25,10 +25,12 @@ import os
 import shutil
 
 import numpy as np
+import torch
 import xarray as xr
 import zarr
 
 from screamcast.astronomy import calculate_cosine_zenith_direct
+from screamcast.cubesphere_transforms import faces_to_unstructured
 from screamcast.initial_conditions.layout import (
     GRID,
     NLEV_SUBSET,
@@ -66,6 +68,15 @@ def load_latlon(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarr
 def load_static_array(ref_dir: str, name: str) -> np.ndarray:
     path = os.path.join(ref_dir, name + ".zarr")
     return np.asarray(zarr.open_array(path, mode="r")[:], dtype=np.float32).reshape(-1)
+
+
+def valid_columns(box: list[int]) -> np.ndarray:
+    """``(NCOL,)`` bool, True on the columns of a store's ``valid_box`` attribute
+    (``[face, r0, r1, c0, c1]``, pixels of the face, half-open)."""
+    face, r0, r1, c0, c1 = box
+    faces = torch.zeros(6, 2048, 2048, dtype=torch.bool)
+    faces[face, r0:r1, c0:c1] = True
+    return faces_to_unstructured(faces, ne=1024, npg=2).numpy()
 
 
 def compute_coszr(
@@ -115,6 +126,8 @@ def validate_zarr(path: str, timestamp: str) -> None:
         raise SystemExit(f"grid attr {root.attrs.get('grid')}")
     if str(root.attrs.get("initial_time")) != timestamp:
         raise SystemExit(f"initial_time {root.attrs.get('initial_time')}")
-    if not np.isfinite(np.asarray(root["U"][0, 0, :1024])).all():
+    u = np.asarray(root["U"][0, 0])  # one chunk; a window-only store: its box
+    box = root.attrs.get("valid_box")
+    if not np.isfinite(u[:1024] if box is None else u[valid_columns(box)]).all():
         raise SystemExit("U has non-finite values")
     log("Zarr checks passed")

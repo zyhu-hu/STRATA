@@ -53,6 +53,10 @@ rotation; ``run_screamcast_nudged.py --window-tiles`` reads it from the stores::
         --center=19.1417,-45.0 --out-dir DIR --phis PHIS \\
         --latlon LATLON --scream-ref DIR --vert L128
 
+With ``--window-tiles N,M`` (and the runner's ``--tile-size``) the stores are
+window-only: NaN outside the window and its boundary tiles but in ``lat`` and ``lon``,
+the box in the attribute ``valid_box`` (``docs/window.md``).
+
 ``--cache DIR`` sets ``EARTH2STUDIO_CACHE``, where earth2studio keeps the open-data
 files (by default under the home directory). The HRES data are ECMWF's and ERA5 is
 Copernicus's, under CC BY 4.0: credit them when you use them, as the README's License
@@ -94,8 +98,10 @@ from screamcast.initial_conditions.target_grid import (
     rotated_grid,
     write_store,
 )
+from screamcast.window_topology import centered_outer_box
 
 NLAT, NLON = 721, 1440  # the 0.25 deg grid of every source
+FACE_SIZE = 2048  # pixels per side of an ne1024pg2 face
 SOURCES = ("hres-forecast", "hres-forecast-wb2", "hres-analysis", "era5")
 
 
@@ -106,6 +112,15 @@ def parse_center(text: str) -> tuple[float, float]:
         raise ValueError(f"need LAT,LON, got {text!r}")
     lat0, lon0 = (float(v) for v in parts)
     return lat0, lon0
+
+
+def parse_window_tiles(text: str) -> tuple[int, int]:
+    """``"N,M"`` -> ``(N, M)``, as ``run_screamcast_nudged.py --window-tiles``."""
+    parts = text.split(",")
+    if len(parts) != 2:
+        raise ValueError(f"--window-tiles needs N,M, got {text!r}")
+    n_rows, n_cols = (int(v) for v in parts)
+    return n_rows, n_cols
 
 
 def parse_args() -> argparse.Namespace:
@@ -148,6 +163,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--cache", help="earth2studio's cache directory (sets EARTH2STUDIO_CACHE)"
     )
+    p.add_argument(
+        "--window-tiles",
+        metavar="N,M",
+        help="window-only stores: keep only the columns that run_screamcast_nudged.py "
+        "--window-tiles N,M reads (the window and its boundary tiles), NaN elsewhere "
+        "but in lat and lon; attribute valid_box",
+    )
+    p.add_argument("--tile-size", type=int, default=512, help="as the runner's")
     p.add_argument("--device", default="cuda", help="cuda, or cpu (slower)")
     p.add_argument("--fetch-workers", type=int, default=8)
     p.add_argument("--write-workers", type=int, default=os.cpu_count())
@@ -159,6 +182,8 @@ def parse_args() -> argparse.Namespace:
         lead not in WB2_LEADS for lead in args.leads
     ):
         p.error("WeatherBench2 has leads 0 to 240 h every 6 h")
+    if args.tile_size < 1 or FACE_SIZE % args.tile_size:
+        p.error(f"--tile-size {args.tile_size} does not divide a face of {FACE_SIZE}")
     if args.center is not None:
         try:
             lat0, _ = parse_center(args.center)
@@ -202,7 +227,16 @@ def main() -> None:
     start = time.perf_counter()
 
     files = {"latlon": args.latlon, "phis": args.phis, "scream_ref": args.scream_ref}
+    valid_box = None
     try:
+        if args.window_tiles is not None:
+            n_rows, n_cols = parse_window_tiles(args.window_tiles)
+            valid_box = list(
+                centered_outer_box(
+                    n_rows, n_cols, tile_size=args.tile_size, face_size=FACE_SIZE
+                )
+            )
+            log(f"--window-tiles {args.window_tiles}: valid_box {valid_box}")
         if args.center is None:
             grid = native_grid(
                 args.map,
@@ -210,10 +244,18 @@ def main() -> None:
                 device=device,
                 n_src=NLAT * NLON,
                 rows_per_chunk=args.rows_per_chunk,
+                valid_box=valid_box,
             )
         else:
             center = parse_center(args.center)
-            grid = rotated_grid(center, **files, device=device, nlat=NLAT, nlon=NLON)
+            grid = rotated_grid(
+                center,
+                **files,
+                device=device,
+                nlat=NLAT,
+                nlon=NLON,
+                valid_box=valid_box,
+            )
     except ValueError as e:
         raise SystemExit(str(e)) from None
     vert, p0 = load_vert(args.vert)

@@ -141,6 +141,23 @@ at `(n_steps - 1) x 10` minutes. Each driver store is loaded once at the start, 
 initial condition is (the full globe, then cut to the window and its boundary tiles),
 so start-up grows with the number of drivers.
 
+With `--window-tiles N,M` (and the run's `--tile-size`) `build_stores.py` writes
+*window-only stores*: the same layout, but every array except `lat` and `lon` holds
+values only on the window of that size and its boundary tiles, and NaN elsewhere. Only
+those columns go through `fast_ic.build_ic` (on the rotated grid only they are
+interpolated; a `--map` is applied to every column and the box kept), with the same
+values there as a complete store, and a store is about the kept fraction of a complete
+store. The root attribute `valid_box = [face, r0, r1, c0, c1]` (pixels of
+the face, half-open, as `WindowTileTopology.outer_pixel_box()`) records the box; a
+store without it is complete. Such a store serves any window run whose own window and
+boundary tiles lie inside its box: the same or a smaller `--window-tiles`, with any
+`--tile-size` that keeps the run's box inside. The runner checks this at start-up,
+before it loads anything, and stops with the store, its box and the box the run needs
+when a store falls short; rebuild it with a larger `--window-tiles` or without it. A
+global run refuses every window-only store. A window run reads each store as the box
+alone: every rank reads its share of the channels, cuts the box out and only the boxes
+are exchanged between the ranks.
+
 `fast_ic` (ERA5) and `hres_ic` (HRES analyses) build native-grid stores only; for a
 window use `build_stores.py --source era5` or `--source hres-analysis`.
 
