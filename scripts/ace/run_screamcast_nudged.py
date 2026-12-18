@@ -83,6 +83,7 @@ from screamcast.distributed_state_fetch import (
     fetch_local_tiles,
     load_full_face_scream_state,
 )
+from screamcast.drivers import build_driver_boundary, load_driver, resolve_drivers
 from screamcast.earth2studio_wrappers import ScreamcastModel
 from screamcast.grid_rotation import GridRotation
 from screamcast.history import history_entry
@@ -100,7 +101,7 @@ from screamcast.replay import Replay
 from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
-from screamcast.window_halo import DriverBoundary, WindowHaloPadding
+from screamcast.window_halo import WindowHaloPadding
 from screamcast.window_topology import (
     WindowTileTopology,
     centered_outer_box,
@@ -278,63 +279,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         metavar="N,M",
         help=(
-            "Regional window: predict only N rows (south to north) by M columns (west "
-            "to east) of tiles around the center of cube face 3, the window's center "
-            "on the grid of the stores (build_stores.py --center=LAT,LON "
-            "puts it on LAT,LON; native stores leave it at 0 N 90 W). The one-tile "
-            "frame of boundary tiles must fit in the face: 1 <= N, M <= tiles per "
-            "face side - 2 (14 at --tile-size 128). With an odd count the window sits "
-            "half a tile south (rows) or west (columns) of the center. Needs "
-            "--correction none (see docs/window.md)."
+            "Regional window: predict only N rows by M columns of tiles around the "
+            "center of cube face 3, inside a one-tile frame of boundary tiles (1 <= "
+            "N, M <= tiles per face side - 2). Needs --correction none. See "
+            "docs/window.md."
         ),
     )
     parser.add_argument(
         "--driver-stores",
-        dest="driver_stores",
         nargs="+",
         default=None,
         help=(
-            "Driver of the boundary tiles of --window-tiles, which hold the initial "
-            "state plus the driver's large-scale change since the start, "
-            "IC + (smooth(D(t)) - smooth(D(t0))), and of --replay: one-frame stores "
-            "built by scripts/ace/build_stores.py (same layout as --ic-store), one "
-            "per driver time, e.g. HRES forecast leads 0, 6, ..., 24 h. Their "
-            "initial_time "
-            "attributes are the valid times. A missing 0 h driver is taken from the "
-            "initial condition itself. Without this option the driver is read from "
+            "Driver of the boundary tiles of --window-tiles and of --replay: one-frame "
+            "stores from scripts/ace/build_stores.py, one per driver time (a missing "
+            "0 h driver is the initial condition). Without this option the driver is "
             "SCREAM_MAIN_ZARR_PATH every --driver-every-hours (not with --ic-store)."
         ),
     )
     parser.add_argument(
         "--driver-every-hours",
-        dest="driver_every_hours",
         type=int,
         default=6,
-        help=(
-            "Driver interval of the driver boundary when the driver is read from "
-            "SCREAM_MAIN_ZARR_PATH."
-        ),
+        help="Driver interval when the driver is read from SCREAM_MAIN_ZARR_PATH.",
     )
     parser.add_argument(
         "--boundary-smooth-px",
         type=int,
         default=8,
         help=(
-            "Smoothing scale of the driver in the boundary tiles, in pixels (8 is "
-            "about 40 km): means over N x N blocks, then bilinear upsampling, so only "
-            "the driver's change at larger scales enters the boundary tiles. 1 does "
-            "not smooth."
+            "Block size, in pixels, of the smoothing of the driver in the boundary "
+            "tiles (8 is about 40 km; 1 does not smooth)."
         ),
     )
     parser.add_argument(
         "--replay",
         action="store_true",
         help=(
-            "Replay the run to the driver (--driver-stores): every "
-            "--replay-every-hours, the large-scale difference between the driver and "
-            "the run is added over the window centered on that time (incremental "
-            "analysis update; the run is rewound and re-run over each window). Works "
-            "for global runs and --window-tiles windows. See docs/replay.md."
+            "Replay the run to the driver: every --replay-every-hours the large-scale "
+            "difference between the driver and the run is added over the window "
+            "centered on that time. See docs/replay.md."
         ),
     )
     parser.add_argument(
@@ -347,33 +330,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--replay-ell-half",
         type=float,
         default=160.0,
-        help=(
-            "Spherical-harmonic degree at which the increment's Gaussian taper has "
-            "gain 1/2 (160 ~ 250 km wavelength, 40 ~ 1000 km): smaller keeps more of "
-            "the scales STRATA's own."
-        ),
+        help="Spherical-harmonic degree where the increment's taper has gain 1/2.",
     )
     parser.add_argument(
         "--replay-vars",
         default=",".join(Replay.DEFAULT_VARS),
-        help=(
-            "Comma-separated input variables that receive the increment, all levels "
-            "of each (strata_v1: any of the default; e.g. leave out omega or T_2m). "
-            "Diagnostics such as ps are not inputs and cannot be replayed. The "
-            "driver boundary of a window drives every input variable regardless."
-        ),
+        help="Comma-separated input variables that receive the increment.",
     )
     parser.add_argument(
         "--replay-level-ramp",
         default=None,
         metavar="PFULL,PZERO",
         help=(
-            "Replay the free atmosphere only: the increment of each 3D channel is "
-            "weighted 1 at reference pressures <= PFULL hPa, 0 at >= PZERO hPa, "
-            "linear in pressure between (e.g. 800,900). The reference pressure is "
-            "(hyam + hybm) * 1000 hPa of the model levels. Surface channels are not "
-            "weighted: leave T_2m out of --replay-vars to leave the boundary layer "
-            "free."
+            "Weight the increment of the 3D channels 1 at reference pressures <= "
+            "PFULL hPa and 0 at >= PZERO hPa, linear between (e.g. 800,900)."
         ),
     )
     parser.add_argument(
@@ -811,111 +781,6 @@ def parse_window_tiles(text: str) -> tuple[int, int]:
         raise ValueError(f"--window-tiles needs N,M, got {text!r}")
     n_rows, n_cols = (int(v) for v in parts)
     return n_rows, n_cols
-
-
-Driver = tuple[float, object, np.datetime64, str]  # hours, data source, time, label
-
-
-def resolve_drivers(
-    *,
-    args: argparse.Namespace,
-    t0: np.datetime64,
-    ds,
-    n_steps: int,
-    dt_hours: float,
-) -> list[Driver]:
-    """Driver states, sorted by lead: ``--driver-stores`` or, without them,
-    SCREAM_MAIN_ZARR_PATH every ``--driver-every-hours`` over the run."""
-    if args.driver_stores:
-        profile = os.getenv("SCREAM_ZARR_PROFILE", "")
-        drivers = []
-        for path in args.driver_stores:
-            entry = data_catalog.ic_store(path, profile)
-            t = np.datetime64(entry.reference_time)
-            hours = float((t - t0) / np.timedelta64(1, "h"))
-            drivers.append((hours, entry.to_data_source(), t, path))
-    else:
-        every = args.driver_every_hours
-        if every <= 0:
-            raise ValueError("--driver-every-hours must be positive")
-        last = int(np.ceil(n_steps * dt_hours / every)) * every
-        drivers = [
-            (float(h), ds, t0 + np.timedelta64(h, "h"), "SCREAM_MAIN_ZARR_PATH")
-            for h in range(0, last + 1, every)
-        ]
-    drivers.sort(key=lambda d: d[0])
-    hours = [d[0] for d in drivers]
-    if len(set(hours)) != len(hours):
-        raise ValueError(f"two drivers share a valid time: {hours} h")
-    if hours[0] < 0:
-        raise ValueError(f"driver at {hours[0]} h is before the initial time")
-    return drivers
-
-
-def load_driver(
-    args: argparse.Namespace, topology: TileTopology, driver: Driver, in_vars, device
-):
-    """A driver state as ``(1, C, 6, n, n)`` full faces on every rank."""
-    _, source, t, _ = driver
-    return load_full_face_scream_state(
-        t,
-        in_vars,
-        topology.face_size,
-        source,
-        device,
-        args.ace_fetch_channel_chunk,
-        topology.world_size,
-        topology.rank,
-    )
-
-
-def build_driver_boundary(
-    *,
-    args: argparse.Namespace,
-    topology: WindowTileTopology,
-    ic_box: torch.Tensor,
-    drivers: list[Driver],
-    in_vars: list[str],
-    dt_hours: float,
-    n_steps: int,
-    device: torch.device,
-    on_driver=None,
-) -> DriverBoundary:
-    """The driver boundary of a regional run. ``on_driver(hours, full_faces)`` sees every
-    driver state as it is loaded (the replay takes its driver states from them)."""
-    hours = [d[0] for d in drivers]
-    needed = (n_steps - 1) * dt_hours  # the last step pads the state at this time
-    if hours[-1] < needed:
-        raise ValueError(
-            f"boundary drivers end at +{hours[-1]} h; the run needs +{needed:.2f} h"
-        )
-
-    def box_of(driver: Driver) -> torch.Tensor:
-        full = load_driver(args, topology, driver, in_vars, device)
-        if on_driver is not None:
-            on_driver(driver[0], full)
-        return topology.outer_box(full[0])
-
-    drivers = list(drivers)
-    if drivers[0][0] == 0.0:
-        driver = drivers.pop(0)
-        driver0 = box_of(driver)
-        logger.info("boundary driver +0 h: %s", driver[3])
-    else:
-        driver0 = ic_box
-        logger.info("boundary driver +0 h: the initial condition (no 0 h store)")
-    boundary = DriverBoundary(
-        topology=topology,
-        ic_box=ic_box,
-        driver0=driver0,
-        smooth_px=args.boundary_smooth_px,
-        device=device,
-    )
-    del driver0
-    for driver in drivers:
-        boundary.add(driver[0], box_of(driver))
-        logger.info("boundary driver +%g h: %s", driver[0], driver[3])
-    return boundary
 
 
 def main() -> None:
@@ -1469,11 +1334,18 @@ def main() -> None:
             plev_store = zarr.open_group(plev_output_path, mode="a")
 
     dt_hours = float(model.dt / np.timedelta64(1, "h"))
-    drivers = (
-        resolve_drivers(args=args, t0=t0, ds=ds, n_steps=n_steps, dt_hours=dt_hours)
-        if args.replay or regional
-        else []
-    )
+    drivers = []
+    if args.replay or regional:
+        entries = {
+            p: data_catalog.ic_store(p, profile) for p in args.driver_stores or []
+        }
+        drivers = resolve_drivers(
+            {p: (e.reference_time, e.to_data_source()) for p, e in entries.items()},
+            t0,
+            main_source=ds,
+            every_hours=args.driver_every_hours,
+            run_hours=n_steps * dt_hours,
+        )
     replay = None
     replay_driver = None
     if args.replay:
@@ -1499,12 +1371,6 @@ def main() -> None:
             hyam=hyam,
             hybm=hybm,
         ).to(device)
-        if replay.level_weights is not None:
-            logger.info(
-                "replay level ramp %s hPa: weight by level %s",
-                args.replay_level_ramp,
-                np.round(replay.level_weights, 3).tolist(),
-            )
         logger.info(
             "REPLAY every %d h at +%s h, ell_half=%g (lmax %d), %d channels",
             args.replay_every_hours,
@@ -1537,13 +1403,13 @@ def main() -> None:
         ic_box = topology.outer_box(full_faces[0])
         del full_faces
         boundary = build_driver_boundary(
-            args=args,
             topology=topology,
             ic_box=ic_box,
             drivers=drivers,
             in_vars=list(in_coords["variable"]),
-            dt_hours=dt_hours,
-            n_steps=n_steps,
+            last_hours=(n_steps - 1) * dt_hours,  # the last step pads at this time
+            smooth_px=args.boundary_smooth_px,
+            channel_chunk=args.ace_fetch_channel_chunk,
             device=device,
             on_driver=replay_driver,
         )
@@ -1564,7 +1430,10 @@ def main() -> None:
         for driver in drivers:
             if driver[0] in replay.analyses and int(driver[0]) not in replay.drivers:
                 replay_driver(
-                    driver[0], load_driver(args, topology, driver, in_vars, device)
+                    driver[0],
+                    load_driver(
+                        driver, in_vars, topology, device, args.ace_fetch_channel_chunk
+                    ),
                 )
 
     wind_mask = torch.zeros(1, len(in_vars), 1, 1, 1, device=device)
@@ -1801,27 +1670,10 @@ def main() -> None:
             boundary=boundary,
         )
 
-        def increment(state, hour):
-            forcing, stats = replay.increment(state[0], hour)
-            for name in (
-                n
-                for n in replay.names
-                if n in ("U_24", "PotentialTemperature_24", "qv_24", "T_2m")
-            ):
-                raw, low = stats[name]
-                logger.info(
-                    "replay +%d h %s: increment rms %.3g, low-passed %.3g",
-                    hour,
-                    name,
-                    raw,
-                    low,
-                )
-            return forcing
-
         replay.run(
             (x0, coords),
             advance_hour,
-            increment,
+            lambda state, hour: replay.increment(state[0], hour)[0],
             copy=lambda state: (state[0].clone(), dict(state[1])),
         )
     if writer is not None:
