@@ -137,15 +137,19 @@ def test_valid_columns_are_exactly_the_box():
     assert keep[col(r1 - 1, c0)] and not keep[col(r1, c0)] and not keep[col(r0, c1)]
 
 
-def test_a_window_only_store_holds_nan_outside_its_box(monkeypatch, tmp_path):
-    """Every array but lat and lon is the global build's values on the box and NaN
-    elsewhere; the store records the box."""
+@pytest.mark.parametrize("valid_box", [BOX, None])
+def test_a_window_only_store_holds_nan_outside_its_box(
+    monkeypatch, tmp_path, valid_box
+):
+    """With a box every array but lat and lon is the complete build's values on the box
+    and NaN elsewhere, and the store records the box next to the grid's attributes;
+    without one the store is the complete build."""
     names = ("phis", "lat", "lon", "sgh30", "landfrac")
     statics = {
         n: np.arange(NCOL, dtype=np.float32) % (9 + i) for i, n in enumerate(names)
     }
     zeros, written = np.zeros(NCOL), {}
-    remapped = torch.from_numpy(statics["sgh30"] + 0.5)  # the global build's field
+    remapped = torch.from_numpy(statics["sgh30"] + 0.5)  # the complete build's field
 
     def build_ic(state, remap, phis_dst, vert, p0, emit):
         emit("T_2m", 0, remap(None)[0])
@@ -161,22 +165,26 @@ def test_a_window_only_store_holds_nan_outside_its_box(monkeypatch, tmp_path):
         def close(self):
             pass
 
-    for name, value in {
-        "_native_statics": lambda *a: (dict(statics), zeros, zeros),
-        "load_map": lambda *a: torch.empty(NCOL, 0),
-        "remap_horizontal": lambda *a, **k: remapped[None],
-        "build_ic": build_ic,
-        "ChunkWriter": Writer,
-    }.items():
-        monkeypatch.setattr(target_grid, name, value)
-    cpu, out = torch.device("cpu"), str(tmp_path / "s.zarr")
-    kw = dict(latlon="", phis="", scream_ref="", device=cpu, valid_box=BOX)
-    grid = target_grid.native_grid("", **kw, n_src=0, rows_per_chunk=1)
-    kw = dict(source="", history="", writers=None, device=cpu)
-    target_grid.write_store(out, None, "2024-10-02T12", grid, {}, 0.0, **kw)
-    assert zarr.open_group(out).attrs["valid_box"] == BOX
-    keep = valid_columns(BOX)
+    monkeypatch.setattr(target_grid, "build_ic", build_ic)
+    monkeypatch.setattr(target_grid, "ChunkWriter", Writer)
+    grid = target_grid.TargetGrid(
+        statics, zeros, zeros, lambda src: remapped[None], {"center": [19.0, -45.0]}
+    )
+    out = str(tmp_path / "s.zarr")
+    kw = dict(source="", history="", writers=None, device=torch.device("cpu"))
+    target_grid.write_store(
+        out, None, "2024-10-02T12", grid, {}, 0.0, **kw, valid_box=valid_box
+    )
+    attrs = dict(zarr.open_group(out).attrs)
     want = {"T_2m": remapped.numpy(), "ps": statics["phis"], **statics}
+    if valid_box is None:
+        assert attrs == {"center": [19.0, -45.0]}
+        for name, values in want.items():
+            np.testing.assert_array_equal(written[name], values, err_msg=name)
+        assert np.isfinite(written["coszr"]).all()
+        return
+    assert attrs == {"center": [19.0, -45.0], "valid_box": BOX}
+    keep = valid_columns(BOX)
     for name, values in want.items():
         expected = values if name in ("lat", "lon") else np.where(keep, values, np.nan)
         np.testing.assert_array_equal(written[name], expected, err_msg=name)
@@ -197,26 +205,3 @@ def test_validate_zarr_checks_the_box_of_a_window_only_store(tmp_path):
     root["U"][0, 0] = u
     with pytest.raises(SystemExit, match="non-finite"):
         validate_zarr(out, "2024-10-02T12:00:00")
-
-
-def test_a_window_only_rotated_grid_takes_only_the_box(monkeypatch):
-    """Interpolation, nearest statics and coszr see the box's true positions only;
-    lat and lon stay complete."""
-    zeros, seen = np.zeros(NCOL), {}
-    statics = {n: zeros.astype(np.float32) for n in ("phis", "sgh30", "landfrac")}
-    rot_deg = np.arange(NCOL) * 1e-6  # distinct positions
-    for name, value in {
-        "_native_statics": lambda *a: (statics, zeros, zeros),
-        "_load_rotated_latlon": lambda *a: (zeros, zeros, rot_deg, rot_deg),
-        "nearest_values": lambda *a: seen.update(nearest=a[2]) or {},
-        "bilinear_remap": lambda *a: seen.update(bilinear=a[0]),
-    }.items():
-        monkeypatch.setattr(target_grid, name, value)
-    kw = dict(latlon="", phis="", scream_ref="", device=None, nlat=0, nlon=0)
-    grid = target_grid.rotated_grid((19.0, -45.0), **kw, valid_box=BOX)
-    keep = valid_columns(BOX)
-    for got in (seen["nearest"], seen["bilinear"], grid.lat_deg, grid.lon_deg):
-        np.testing.assert_array_equal(got, rot_deg[keep])
-    assert grid.statics["lat"].shape == (NCOL,) and grid.attrs["valid_box"] == BOX
-    assert "rotation_matrix" in grid.attrs
-    np.testing.assert_array_equal(grid.keep, keep)

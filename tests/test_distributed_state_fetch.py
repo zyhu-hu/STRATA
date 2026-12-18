@@ -12,8 +12,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import threading
-
 import numpy as np
 import torch
 
@@ -235,57 +233,3 @@ def test_fetch_local_tiles_reads_shard_then_extracts_local_tiles(monkeypatch):
             torch.testing.assert_close(
                 x_tensor[0, channel_index, local_index], expected
             )
-
-
-def test_a_box_is_cut_out_of_each_shard_before_the_exchange(monkeypatch):
-    """Two ranks in threads: with ``box`` each gets the box of the full faces it gets
-    without, and only box-shaped shards are exchanged."""
-    names, face_size, box = ["a", "b", "c"], 6, (2, 1, 4, 3, 5)
-    barrier = threading.Barrier(2, timeout=60)
-    slots: list = [None, None]
-    shapes = []
-    who = threading.local()
-
-    def all_gather(tensor_list, padded):
-        shapes.append(tuple(padded.shape))
-        slots[who.rank] = padded.clone()
-        barrier.wait()
-        for t, slot in zip(tensor_list, slots, strict=True):
-            t.copy_(slot)
-        barrier.wait()
-
-    monkeypatch.setattr(torch.distributed, "all_gather", all_gather)
-    out = {}
-
-    def run(rank):
-        who.rank = rank
-        load = [
-            distributed_state_fetch.load_full_face_scream_state(
-                np.datetime64("2020-10-13T00:00:00"),
-                names,
-                face_size,
-                FakeDataSource(names, face_size),
-                torch.device("cpu"),
-                1,
-                2,
-                rank,
-                box=b,
-            )
-            for b in (None, box)
-        ]
-        out[rank] = load
-
-    threads = [threading.Thread(target=run, args=(r,)) for r in (0, 1)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=120)
-    assert sorted(out) == [0, 1]
-    face, r0, r1, c0, c1 = box
-    assert shapes[2:] == [(1, 2, r1 - r0, c1 - c0)] * 2
-    for full, cut in out.values():
-        assert cut.shape == (1, 3, r1 - r0, c1 - c0)
-        torch.testing.assert_close(cut, full[:, :, face, r0:r1, c0:c1], rtol=0, atol=0)
-        x = torch.arange(r0, r1, dtype=torch.float32)[:, None]
-        y = torch.arange(c0, c1, dtype=torch.float32)[None]
-        torch.testing.assert_close(cut[0, 1], 1000.0 + face + 10.0 * x + y)

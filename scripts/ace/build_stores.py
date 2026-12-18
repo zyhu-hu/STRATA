@@ -244,18 +244,10 @@ def main() -> None:
                 device=device,
                 n_src=NLAT * NLON,
                 rows_per_chunk=args.rows_per_chunk,
-                valid_box=valid_box,
             )
         else:
             center = parse_center(args.center)
-            grid = rotated_grid(
-                center,
-                **files,
-                device=device,
-                nlat=NLAT,
-                nlon=NLON,
-                valid_box=valid_box,
-            )
+            grid = rotated_grid(center, **files, device=device, nlat=NLAT, nlon=NLON)
     except ValueError as e:
         raise SystemExit(str(e)) from None
     vert, p0 = load_vert(args.vert)
@@ -286,6 +278,7 @@ def main() -> None:
                 history=history_entry(argv),
                 writers=writers,
                 device=device,
+                valid_box=valid_box,
             )
             log(f"wrote {out} (+{lead} h, valid {valid})")
     log(f"done in {time.perf_counter() - start:.0f} s")

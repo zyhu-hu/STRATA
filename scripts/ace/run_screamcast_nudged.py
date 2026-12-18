@@ -853,15 +853,9 @@ def resolve_drivers(
 
 
 def load_driver(
-    args: argparse.Namespace,
-    topology: TileTopology,
-    driver: Driver,
-    in_vars,
-    device,
-    box=None,
+    args: argparse.Namespace, topology: TileTopology, driver: Driver, in_vars, device
 ):
-    """A driver state as ``(1, C, 6, n, n)`` full faces on every rank, or with ``box``
-    (a window's ``outer_pixel_box()``) as that ``(1, C, H, W)`` box."""
+    """A driver state as ``(1, C, 6, n, n)`` full faces on every rank."""
     _, source, t, _ = driver
     return load_full_face_scream_state(
         t,
@@ -872,7 +866,6 @@ def load_driver(
         args.ace_fetch_channel_chunk,
         topology.world_size,
         topology.rank,
-        box=box,
     )
 
 
@@ -888,9 +881,8 @@ def build_driver_boundary(
     device: torch.device,
     on_driver=None,
 ) -> DriverBoundary:
-    """The driver boundary of a regional run. ``on_driver(hours, box)`` sees every
-    driver state as it is loaded, the ``(1, C, H, W)`` box of the window and its
-    boundary tiles (the replay takes its driver states from them)."""
+    """The driver boundary of a regional run. ``on_driver(hours, full_faces)`` sees every
+    driver state as it is loaded (the replay takes its driver states from them)."""
     hours = [d[0] for d in drivers]
     needed = (n_steps - 1) * dt_hours  # the last step pads the state at this time
     if hours[-1] < needed:
@@ -899,12 +891,10 @@ def build_driver_boundary(
         )
 
     def box_of(driver: Driver) -> torch.Tensor:
-        box = load_driver(
-            args, topology, driver, in_vars, device, topology.outer_pixel_box()
-        )
+        full = load_driver(args, topology, driver, in_vars, device)
         if on_driver is not None:
-            on_driver(driver[0], box)
-        return box[0]
+            on_driver(driver[0], full)
+        return topology.outer_box(full[0])
 
     drivers = list(drivers)
     if drivers[0][0] == 0.0:
@@ -1106,14 +1096,6 @@ def main() -> None:
         topology = TileTopology(**topology_args)
     my_tiles = topology.local_tiles
     tile_size = topology.tile_size
-    # a window run reads its states as the box of the window and its boundary tiles
-    read_box = topology.outer_pixel_box() if regional else None
-
-    def local_tiles_of(state: torch.Tensor) -> torch.Tensor:
-        """This rank's tiles of a state as ``load_driver`` gives it."""
-        if read_box is None:
-            return topology.faces_to_local_tiles(state)
-        return topology.box_to_tiles(state, my_tiles, (read_box[1], read_box[3]))
 
     halo_class = (
         WindowHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
@@ -1532,15 +1514,15 @@ def main() -> None:
             len(replay.channels),
         )
 
-        def replay_driver(hours: float, state: torch.Tensor) -> None:
+        def replay_driver(hours: float, full: torch.Tensor) -> None:
             if hours in replay.analyses:
-                replay.add_driver(int(hours), local_tiles_of(state))
+                replay.add_driver(int(hours), topology.faces_to_local_tiles(full))
                 logger.info("replay driver +%g h loaded", hours)
 
     logger.info("opening initial condition")
     boundary = None
     if isinstance(topology, WindowTileTopology):
-        ic = load_full_face_scream_state(
+        full_faces = load_full_face_scream_state(
             t0,
             in_coords["variable"],
             topology.face_size,
@@ -1549,12 +1531,11 @@ def main() -> None:
             args.ace_fetch_channel_chunk,
             topology.world_size,
             topology.rank,
-            box=read_box,
         )
-        x0 = local_tiles_of(ic)
+        x0 = topology.faces_to_local_tiles(full_faces)
         coords = topology.interior_coords(in_coords, time=np.array([t0]))
-        ic_box = ic[0]
-        del ic
+        ic_box = topology.outer_box(full_faces[0])
+        del full_faces
         boundary = build_driver_boundary(
             args=args,
             topology=topology,
@@ -1583,8 +1564,7 @@ def main() -> None:
         for driver in drivers:
             if driver[0] in replay.analyses and int(driver[0]) not in replay.drivers:
                 replay_driver(
-                    driver[0],
-                    load_driver(args, topology, driver, in_vars, device, read_box),
+                    driver[0], load_driver(args, topology, driver, in_vars, device)
                 )
 
     wind_mask = torch.zeros(1, len(in_vars), 1, 1, 1, device=device)

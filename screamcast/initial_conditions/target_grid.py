@@ -54,22 +54,16 @@ from screamcast.window_topology import WINDOW_FACE
 
 @dataclass(frozen=True)
 class TargetGrid:
-    """``statics`` are phis, lat, lon, sgh30 and landfrac as stored;
+    """``statics`` are phis, lat, lon, sgh30 and landfrac as stored, each (NCOL,);
     ``lat_deg``/``lon_deg`` the true positions in degrees; ``remap`` what
     ``fast_ic.build_ic`` takes; ``attrs`` the rotation attributes ({} on the native
-    grid) and ``valid_box``. ``keep`` is None, or for a window-only store the (NCOL,)
-    bool mask of its ``valid_box``: then all but ``lat`` and ``lon`` (NCOL,) are on the
-    kept columns only."""
+    grid)."""
 
     statics: dict[str, np.ndarray]
     lat_deg: np.ndarray
     lon_deg: np.ndarray
     remap: Callable[[torch.Tensor], torch.Tensor]
     attrs: dict
-    keep: np.ndarray | None = None
-
-
-MASKED_STATICS = ("phis", "sgh30", "landfrac")  # lat and lon stay complete
 
 
 def bilinear_remap(
@@ -181,30 +175,14 @@ def native_grid(
     device: torch.device,
     n_src: int,
     rows_per_chunk: int,
-    valid_box: list[int] | None = None,
 ) -> TargetGrid:
-    """The native grid, fields remapped from ``n_src`` source points by the map file;
-    with ``valid_box``, on its columns only (``TargetGrid.keep``). The map is applied
-    to every column and the kept ones selected, so that their values cannot depend on
-    how the sparse product splits the rows."""
+    """The native grid, fields remapped from ``n_src`` source points by the map file."""
     statics, lat_deg, lon_deg = _native_statics(latlon, phis, scream_ref)
     map_matrix = load_map(map_path, device)
     if map_matrix.shape != (NCOL, n_src):
         raise ValueError(f"map shape {tuple(map_matrix.shape)} != the source grid")
     remap = partial(remap_horizontal, map_matrix, rows_per_chunk=rows_per_chunk)
-    if valid_box is None:
-        return TargetGrid(statics, lat_deg, lon_deg, remap, {})
-    keep = valid_columns(valid_box)
-    statics.update({name: statics[name][keep] for name in MASKED_STATICS})
-    keep_t = torch.from_numpy(keep).to(device)
-    return TargetGrid(
-        statics,
-        lat_deg[keep],
-        lon_deg[keep],
-        lambda src: remap(src)[:, keep_t],
-        {"valid_box": list(valid_box)},
-        keep,
-    )
+    return TargetGrid(statics, lat_deg, lon_deg, remap, {})
 
 
 def rotated_grid(
@@ -216,36 +194,30 @@ def rotated_grid(
     device: torch.device,
     nlat: int,
     nlon: int,
-    valid_box: list[int] | None = None,
 ) -> TargetGrid:
     """The grid rotated to put face 3's center on ``center`` (lat, lon in degrees),
     fields interpolated bilinearly from the ``nlat`` x ``nlon`` grid, statics from the
-    nearest native point (``screamcast.grid_rotation``); with ``valid_box``, on its
-    columns only (``TargetGrid.keep``)."""
+    nearest native point (``screamcast.grid_rotation``)."""
     statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
     rotation = GridRotation.to_center(
         native_lat_deg, native_lon_deg, center, WINDOW_FACE
     )
     log(f"--center={center[0]},{center[1]}: rotation matrix\n{rotation.matrix}")
     lat, lon, lat_deg, lon_deg = _load_rotated_latlon(latlon, rotation)
-    attrs, keep = rotation.to_attrs(), None
-    if valid_box is not None:
-        keep, attrs["valid_box"] = valid_columns(valid_box), list(valid_box)
-        lat_deg, lon_deg = lat_deg[keep], lon_deg[keep]
     statics.update(
         nearest_values(
             native_lat_deg,
             native_lon_deg,
             lat_deg,
             lon_deg,
-            {name: statics[name] for name in MASKED_STATICS},
+            {name: statics[name] for name in ("phis", "sgh30", "landfrac")},
             device,
         ),
         lat=lat,
         lon=lon,
     )
     remap = bilinear_remap(lat_deg, lon_deg, nlat, nlon, device)
-    return TargetGrid(statics, lat_deg, lon_deg, remap, attrs, keep)
+    return TargetGrid(statics, lat_deg, lon_deg, remap, rotation.to_attrs())
 
 
 def write_store(
@@ -260,19 +232,23 @@ def write_store(
     history: str,
     writers: ThreadPoolExecutor,
     device: torch.device,
+    valid_box: list[int] | None = None,
 ) -> None:
-    """Write ``state`` on ``grid`` as the one-frame store ``out`` at time ``valid``; on
-    a grid with ``keep``, NaN outside the kept columns but in ``lat`` and ``lon``."""
+    """Write ``state`` on ``grid`` as the one-frame store ``out`` at time ``valid``.
+    With ``valid_box`` (``[face, r0, r1, c0, c1]``, pixels of the face, half-open) a
+    window-only store: NaN outside the box but in ``lat`` and ``lon``, and the box in
+    the attribute ``valid_box``."""
     writer = ChunkWriter(out, NCOL, valid, source, history, writers)
-    if grid.attrs:  # consolidated by writer.close()
-        zarr.open_group(out, mode="r+").attrs.update(grid.attrs)
-    keep = None if grid.keep is None else torch.from_numpy(grid.keep).to(device)
+    attrs, outside = dict(grid.attrs), None
+    if valid_box is not None:
+        attrs["valid_box"] = list(valid_box)
+        outside = torch.from_numpy(~valid_columns(valid_box)).to(device)
+    if attrs:  # consolidated by writer.close()
+        zarr.open_group(out, mode="r+").attrs.update(attrs)
 
     def emit(name: str, j: int, data: torch.Tensor) -> None:
-        if keep is not None and name not in ("lat", "lon"):
-            full = torch.full((NCOL,), torch.nan, dtype=torch.float32, device=device)
-            full[keep] = data.to(device)
-            data = full
+        if outside is not None and name not in ("lat", "lon"):
+            data = data.to(device).masked_fill(outside, torch.nan)
         writer.submit(name, j, data)
 
     for name, arr in (

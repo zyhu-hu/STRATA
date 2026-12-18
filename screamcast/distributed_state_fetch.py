@@ -99,7 +99,11 @@ def _exchange_channel_shards(
         return local_shard
 
     padded = local_shard.new_zeros(
-        local_shard.shape[0], max_channels, *local_shard.shape[2:]
+        local_shard.shape[0],
+        max_channels,
+        local_shard.shape[2],
+        local_shard.shape[3],
+        local_shard.shape[4],
     )
     if expected_channels > 0:
         padded[:, :expected_channels] = local_shard
@@ -157,15 +161,12 @@ def load_full_face_scream_state(
     channel_chunk,
     world_size,
     rank,
-    box=None,
 ):
     """Load one SCREAM state time as a full-face tensor on every rank.
 
     Each rank fetches only its assigned variable shard over the full cubed-sphere
     grid, then exchanges those channel shards so all ranks reconstruct the full
-    ``(1, n_channels, 6, nside, nside)`` tensor locally. With ``box``, ``(face, r0, r1,
-    c0, c1)`` in pixels of the face (half-open), each rank cuts the box out of its shard
-    before the exchange and the result is ``(1, n_channels, r1 - r0, c1 - c0)``.
+    ``(1, n_channels, 6, nside, nside)`` tensor locally.
     """
     vars_all = list(variables)
     channel_ranges = _partition_channel_ranges(len(vars_all), world_size)
@@ -187,9 +188,6 @@ def load_full_face_scream_state(
         device=device,
         channel_chunk=channel_chunk,
     )
-    if box is not None:
-        face, r0, r1, c0, c1 = box
-        local_shard = local_shard[:, :, face, r0:r1, c0:c1].clone()
     out = _exchange_channel_shards(local_shard, channel_ranges, rank)
     logger.info("load_full_face_scream_state done shape=%s", tuple(out.shape))
     return out
