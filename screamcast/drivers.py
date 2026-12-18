@@ -56,7 +56,12 @@ def resolve_drivers(
             raise ValueError("--driver-every-hours must be positive")
         last = int(np.ceil(run_hours / every_hours)) * every_hours
         drivers = [
-            (float(h), main_source, t0 + np.timedelta64(h, "h"), "SCREAM_MAIN_ZARR_PATH")
+            (
+                float(h),
+                main_source,
+                t0 + np.timedelta64(h, "h"),
+                "SCREAM_MAIN_ZARR_PATH",
+            )
             for h in range(0, last + 1, every_hours)
         ]
     drivers.sort(key=lambda d: d[0])
