@@ -14,7 +14,7 @@
 # limitations under the License.
 """Drivers: states on the SCREAM grid at known valid times (for example ECMWF HRES
 forecast leads built with ``scripts/ace/build_stores.py``) that drive the boundary
-tiles of a window run (``window_halo.DriverBoundary``) and the replay
+tiles of a window run (``window.DriverBoundary``) and the replay
 (``replay.Replay``).
 """
 
@@ -27,8 +27,7 @@ import torch
 
 from screamcast.distributed_halo import TileTopology
 from screamcast.distributed_state_fetch import load_full_face_scream_state
-from screamcast.window_halo import DriverBoundary
-from screamcast.window_topology import WindowTileTopology
+from screamcast.window import DriverBoundary, WindowTileTopology
 
 logger = logging.getLogger(__name__)
 

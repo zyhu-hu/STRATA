@@ -41,6 +41,8 @@ import math
 
 import torch
 
+__all__ = ["gaussian_gain", "gaussian_lmax", "sh_analysis", "sh_synthesis"]
+
 
 def n_modes(lmax: int) -> int:
     return (lmax + 1) ** 2

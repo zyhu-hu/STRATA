@@ -56,7 +56,7 @@ does not depend on where it is.
 
 ## The rotated grid
 
-`build_stores.py --center=LAT,LON` (`screamcast/grid_rotation.py`) builds the
+`build_stores.py --center=LAT,LON` (`screamcast/window/_grid_rotation.py`) builds the
 stores on the native ne1024pg2 grid turned by one rotation: the turn about the polar
 axis that puts the center of face 3 on longitude LON, then the tilt along that meridian
 that puts it on latitude LAT. Every grid point keeps its index (faces, tiles and the
@@ -192,10 +192,10 @@ several times the per-step times above.
 
 ## How it works
 
-- `WindowTileTopology` (`screamcast/window_topology.py`), the `TileTopology` of a
+- `WindowTileTopology` (`screamcast/window/_topology.py`), the `TileTopology` of a
   window, predicts only the window's tiles and spreads them over the ranks.
   `boundary_tiles` is the one-tile frame around them, on the same face.
-- The halo exchange (`WindowHaloPadding`, `screamcast/window_halo.py`) copies pixels:
+- The halo exchange (`WindowHaloPadding`, `screamcast/window/_halo.py`) copies pixels:
   the window and its boundary tiles lie inside one face, so each padded window tile is
   cut out of the all-gathered window tiles and the boundary tiles. The global halo
   exchange interpolates between faces with four neighbours, which also blends a few

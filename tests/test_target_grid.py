@@ -23,7 +23,6 @@ import torch
 import zarr
 
 from screamcast.cubesphere_transforms import unstructured_to_6faces
-from screamcast.grid_rotation import GridRotation, latlon_to_xyz
 from screamcast.initial_conditions import target_grid
 from screamcast.initial_conditions.ic_store import (
     create_ic_store,
@@ -32,6 +31,7 @@ from screamcast.initial_conditions.ic_store import (
 )
 from screamcast.initial_conditions.layout import NCOL
 from screamcast.initial_conditions.target_grid import bilinear_remap, nearest_values
+from screamcast.window._grid_rotation import GridRotation, latlon_to_xyz
 from tests.toy_cube import cube_latlon
 
 BOX = [3, 256, 640, 1024, 1152]  # 384 rows x 128 columns of face 3

@@ -29,8 +29,8 @@ from screamcast.distributed_halo import (
     NormalizedHaloAdjoint,
     TileTopology,
 )
-from screamcast.window_halo import DriverBoundary, WindowHaloPadding, smooth
-from screamcast.window_topology import (
+from screamcast.window._halo import DriverBoundary, WindowHaloPadding, smooth
+from screamcast.window._topology import (
     WINDOW_FACE,
     WindowTileTopology,
     centered_outer_box,

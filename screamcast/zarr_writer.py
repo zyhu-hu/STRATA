@@ -27,7 +27,7 @@ import torch.distributed as dist
 import zarr
 from einops import rearrange
 
-from screamcast.window_topology import WindowTileTopology
+from screamcast.window import WindowTileTopology
 
 logger = logging.getLogger(__name__)
 

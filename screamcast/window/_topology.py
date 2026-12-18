@@ -18,8 +18,7 @@
 of a window, a rectangle of tiles whose one-tile frame of boundary tiles lies on the same
 face.
 ``centered_window`` places an ``N x M``-tile window around the center of
-``WINDOW_FACE``, which the rotated grid of ``screamcast.grid_rotation`` puts on the window's
-center;
+``WINDOW_FACE``, which the rotated grid (``GridRotation``) puts on the window's center;
 ``WindowTileTopology.centered`` is the topology of that window.
 """
 
@@ -32,8 +31,8 @@ import torch
 from screamcast.distributed_halo import Tile, TileTopology
 
 # The face a --window-tiles window is centered on (an equatorial face; the rotated grid
-# of screamcast.grid_rotation puts its center on the window's center). Its rows run north and
-# its columns east.
+# of GridRotation puts its center on the window's center). Its rows run north and its
+# columns east.
 WINDOW_FACE = 3
 
 Window = tuple[int, int, int, int, int]  # (face, i0, i1, j0, j1), tiles, half-open

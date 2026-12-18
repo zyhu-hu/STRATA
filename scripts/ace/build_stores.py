@@ -40,7 +40,7 @@ from Greenwich::
         --scream-ref DIR --vert L128
 
 With ``--center=LAT,LON`` in place of ``--map`` the stores are on the rotated grid of a
-regional window (``screamcast.grid_rotation``): the native grid turned so that the center of
+regional window (``screamcast.window.GridRotation``): the native grid turned so that the center of
 its face 3 lies on (LAT, LON), north still north there. ``lat``/``lon`` are the true
 positions of the rotated points (``--latlon`` rotated), the fields are interpolated
 bilinearly from the 0.25 deg grid (no map file), ``phis``, ``sgh30`` and ``landfrac`` are
@@ -98,7 +98,7 @@ from screamcast.initial_conditions.target_grid import (
     rotated_grid,
     write_store,
 )
-from screamcast.window_topology import centered_outer_box
+from screamcast.window import centered_outer_box
 
 NLAT, NLON = 721, 1440  # the 0.25 deg grid of every source
 FACE_SIZE = 2048  # pixels per side of an ne1024pg2 face

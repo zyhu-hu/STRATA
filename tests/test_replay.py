@@ -37,7 +37,7 @@ from screamcast.replay import (
     level_ramp_weights,
     replay_plan,
 )
-from screamcast.window_topology import WindowTileTopology, centered_window
+from screamcast.window._topology import WindowTileTopology, centered_window
 from tests.toy_cube import cube_area, cube_latlon
 
 FACE, TILE = 96, 24  # 4 x 4 tiles per face: windows of up to 2 x 2 tiles

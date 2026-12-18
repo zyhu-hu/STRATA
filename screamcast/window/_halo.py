@@ -36,7 +36,7 @@ from typing import Callable, TypeAlias
 import torch
 import torch.nn.functional as F
 
-from screamcast.window_topology import WindowTileTopology
+from screamcast.window._topology import WindowTileTopology
 
 BoundarySource: TypeAlias = Callable[[torch.Tensor], torch.Tensor]
 

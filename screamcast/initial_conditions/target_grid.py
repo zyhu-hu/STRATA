@@ -33,7 +33,6 @@ import zarr
 from earth2grid import KNNS2Interpolator
 from earth2grid.latlon import equiangular_lat_lon_grid
 
-from screamcast.grid_rotation import GridRotation
 from screamcast.initial_conditions.fast_ic import (
     ChunkWriter,
     PressureLevelState,
@@ -49,7 +48,7 @@ from screamcast.initial_conditions.ic_store import (
     valid_columns,
 )
 from screamcast.initial_conditions.layout import NCOL
-from screamcast.window_topology import WINDOW_FACE
+from screamcast.window import WINDOW_FACE, GridRotation
 
 
 @dataclass(frozen=True)
@@ -197,7 +196,7 @@ def rotated_grid(
 ) -> TargetGrid:
     """The grid rotated to put face 3's center on ``center`` (lat, lon in degrees),
     fields interpolated bilinearly from the ``nlat`` x ``nlon`` grid, statics from the
-    nearest native point (``screamcast.grid_rotation``)."""
+    nearest native point (``screamcast.window.GridRotation``)."""
     statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
     rotation = GridRotation.to_center(
         native_lat_deg, native_lon_deg, center, WINDOW_FACE

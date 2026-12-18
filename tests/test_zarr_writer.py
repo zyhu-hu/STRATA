@@ -20,7 +20,7 @@ import numpy as np
 import torch
 import zarr
 
-from screamcast.window_topology import WindowTileTopology
+from screamcast.window import WindowTileTopology
 from screamcast.zarr_writer import (
     FaceZarrWriteStep,
     ZarrWriter,

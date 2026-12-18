@@ -55,7 +55,9 @@ from screamcast.sht_chunked import (
     sh_analysis,
     sh_synthesis,
 )
-from screamcast.window_topology import WindowTileTopology
+from screamcast.window import WindowTileTopology
+
+__all__ = ["Replay"]
 
 BLOCK = 8  # fine pixels per analysis block side (ne1024pg2 -> ne128pg2)
 
