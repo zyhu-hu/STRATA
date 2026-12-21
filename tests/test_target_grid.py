@@ -149,6 +149,10 @@ def test_rotated_grid_puts_the_center_of_face_3_on_the_center(radians):
         assert stored.dtype == np.float32
         in_degrees = np.degrees(stored.astype(np.float64)) if radians else stored
         np.testing.assert_array_equal(in_degrees, deg)
+    # the remap interpolates to those positions: the field that holds its own latitude
+    # is linear between the rows, so it comes out as the rotated latitudes
+    latitude = torch.from_numpy(np.repeat(LATS, NLON).astype(np.float32))[:, None]
+    np.testing.assert_allclose(grid.remap(latitude)[0].numpy(), grid.lat_deg, atol=1e-4)
 
 
 def test_a_quarter_turn_about_the_pole_permutes_the_statics():
