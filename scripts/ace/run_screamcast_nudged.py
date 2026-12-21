@@ -847,7 +847,7 @@ def main() -> None:
         if args.ic_store is None or not args.driver_stores:
             raise ValueError(
                 "--window-grid needs --ic-store and --driver-stores, built on the "
-                "grid with build_stores.py --grid"
+                "grid with build_stores.py stores --grid"
             )
         if args.halo_channel_chunk != 0:
             logger.info("--window-grid: halo exchange with every channel at once")

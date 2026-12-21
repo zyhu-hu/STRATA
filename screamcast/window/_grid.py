@@ -101,7 +101,7 @@ def check_stores_on_grid(grid_attrs: Mapping, stores: Mapping[str, Mapping]) -> 
         if _plain(got) != _plain(want):
             raise ValueError(
                 f"{path} is not on the window grid: its attributes are {_plain(got)}, "
-                f"the grid's {_plain(want)}. Build it with build_stores.py --grid on "
+                f"the grid's {_plain(want)}. Build it with build_stores.py stores --grid on "
                 "this grid file"
             )
 
