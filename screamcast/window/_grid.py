@@ -50,7 +50,9 @@ class WindowGrid:
 
     def __post_init__(self) -> None:
         if tuple(self.fields) != GRID_FIELDS:
-            raise ValueError(f"grid fields {tuple(self.fields)}, expected {GRID_FIELDS}")
+            raise ValueError(
+                f"grid fields {tuple(self.fields)}, expected {GRID_FIELDS}"
+            )
         for name, field in self.fields.items():
             if field.shape != self.shape or field.dtype != np.float32:
                 raise ValueError(
@@ -73,7 +75,9 @@ class WindowGrid:
         }
 
     @classmethod
-    def from_fields(cls, attrs: Mapping, fields: Mapping[str, np.ndarray]) -> WindowGrid:
+    def from_fields(
+        cls, attrs: Mapping, fields: Mapping[str, np.ndarray]
+    ) -> WindowGrid:
         """The grid of a grid file: its attributes and its ``GRID_FIELDS`` arrays."""
         missing = [name for name in WINDOW_ATTRS if name not in attrs]
         if missing:
