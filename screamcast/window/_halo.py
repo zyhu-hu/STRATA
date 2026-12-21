@@ -92,37 +92,33 @@ class WindowHaloPadding(torch.nn.Module):
         self.register_buffer("lon_deg", lon_deg, persistent=False)
 
     @classmethod
-    def from_padded_face_grid(
+    def from_box(
         cls,
         *,
         topology: WindowTileTopology,
-        lon: torch.Tensor,
         lat: torch.Tensor,
-        pad_width_data: int,
+        lon: torch.Tensor,
         device: torch.device,
     ) -> WindowHaloPadding:
-        """Build the halo exchange; ``lon``/``lat`` are the face grids ``(6, n, n)``,
-        each face padded by ``pad_width_data`` cells, from which the positions of the
-        padded local tiles are cut."""
+        """Build the halo exchange; ``lat``/``lon`` are the positions in degrees on the
+        ``(rows, cols)`` box of the window and its boundary tiles (a window grid),
+        from which the positions of the padded local tiles are cut."""
+        _, r0, r1, c0, c1 = topology.outer_pixel_box()
+        if tuple(lat.shape) != (r1 - r0, c1 - c0) or lon.shape != lat.shape:
+            raise ValueError(
+                f"positions {tuple(lat.shape)} and {tuple(lon.shape)} are not the "
+                f"{(r1 - r0, c1 - c0)} box of the window and its boundary tiles"
+            )
         ts, halo = topology.tile_size, topology.halo_width
 
         def padded_tiles(x: torch.Tensor) -> torch.Tensor:
             return torch.stack(
                 [
                     x[
-                        face,
-                        pad_width_data
-                        + i * ts
-                        - halo : pad_width_data
-                        + (i + 1) * ts
-                        + halo,
-                        pad_width_data
-                        + j * ts
-                        - halo : pad_width_data
-                        + (j + 1) * ts
-                        + halo,
+                        i * ts - halo - r0 : (i + 1) * ts + halo - r0,
+                        j * ts - halo - c0 : (j + 1) * ts + halo - c0,
                     ]
-                    for face, i, j in topology.local_tiles
+                    for _, i, j in topology.local_tiles
                 ]
             )
 
@@ -200,7 +196,7 @@ class DriverBoundary:
     large-scale change since the start, ``IC + (smooth(D(t)) - smooth(D(t0)))``.
 
     ``ic_box``, ``driver0`` and every driver given to ``add`` are ``(C, H, W)`` boxes of
-    the window and its boundary tiles (``WindowTileTopology.outer_box``), in the model's input
+    the window and its boundary tiles (``WindowTileTopology.outer_pixel_box``), in the model's input
     channel order. ``driver0`` is the driver at the initial time; ``add(h, box)`` adds
     the driver ``h`` hours later. ``smooth_px`` is the ``n`` of ``smooth``
     (``--boundary-smooth-px``). ``set_time(hours)``, called by the run loop before

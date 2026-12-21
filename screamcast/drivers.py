@@ -15,19 +15,27 @@
 """Drivers: states on the SCREAM grid at known valid times (for example ECMWF HRES
 forecast leads built with ``scripts/ace/build_stores.py``) that drive the boundary
 tiles of a window run (``window.DriverBoundary``) and the replay
-(``replay.Replay``).
+(``replay.Replay``). A window run reads its grid file and its stores, which hold only
+the window and its boundary tiles, with ``load_window_grid`` and ``load_window_box``.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 import numpy as np
 import torch
+import zarr
 
 from screamcast.distributed_halo import TileTopology
 from screamcast.distributed_state_fetch import load_full_face_scream_state
-from screamcast.window import DriverBoundary, WindowTileTopology
+from screamcast.window import (
+    GRID_FIELDS,
+    DriverBoundary,
+    WindowGrid,
+    WindowTileTopology,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +80,36 @@ def resolve_drivers(
     return drivers
 
 
+def load_window_grid(path: str) -> WindowGrid:
+    """The grid file of a window (``scripts/ace/build_stores.py grid``)."""
+    root = zarr.open_group(path, mode="r")
+    return WindowGrid.from_fields(
+        root.attrs, {name: root[name][...] for name in GRID_FIELDS}
+    )
+
+
+def load_window_box(
+    root: zarr.Group,
+    variables: list[str],
+    shape: tuple[int, int],
+    device: torch.device,
+) -> torch.Tensor:
+    """The channels ``variables`` of a one-frame store on a window grid, as the
+    ``(C, rows, cols)`` box of the window and its boundary tiles. A channel is an
+    array of the store (``ps``) or one level of one, ``<array>_<level index>``
+    (``U_19``); the store holds each field row-major over the grid's ``shape``."""
+    arrays = set(root.array_keys())
+    channels = []
+    for name in variables:
+        if name in arrays:
+            values = root[name][0]
+        else:
+            array, _, level = name.rpartition("_")
+            values = root[array][0, int(level)]
+        channels.append(np.asarray(values, np.float32).reshape(shape))
+    return torch.from_numpy(np.stack(channels)).to(device)
+
+
 def load_driver(
     driver: Driver,
     in_vars: list[str],
@@ -98,16 +136,16 @@ def build_driver_boundary(
     topology: WindowTileTopology,
     ic_box: torch.Tensor,
     drivers: list[Driver],
-    in_vars: list[str],
+    load_box: Callable[[Driver], torch.Tensor],
     last_hours: float,
     smooth_px: int,
-    channel_chunk: int,
     device: torch.device,
     on_driver=None,
 ) -> DriverBoundary:
     """The driver boundary of a window run that reads its boundary tiles up to
-    ``last_hours``. ``on_driver(hours, full_faces)`` sees every driver state as it is
-    loaded (the replay takes its driver states from them)."""
+    ``last_hours``. ``load_box(driver)`` gives a driver state as the ``(C, rows, cols)``
+    box of the window and its boundary tiles; ``on_driver(hours, box)`` sees every
+    driver state as it is loaded (the replay takes its driver states from them)."""
     hours = [d[0] for d in drivers]
     if hours[-1] < last_hours:
         raise ValueError(
@@ -115,12 +153,12 @@ def build_driver_boundary(
         )
 
     def box_of(driver: Driver) -> torch.Tensor:
-        full = load_driver(driver, in_vars, topology, device, channel_chunk)
+        box = load_box(driver)
         if on_driver is not None:
-            on_driver(driver[0], full)
+            on_driver(driver[0], box)
         if topology.rank == 0:
             logger.info("boundary driver +%g h: %s", driver[0], driver[3])
-        return topology.outer_box(full[0])
+        return box
 
     drivers = list(drivers)
     if drivers[0][0] == 0.0:

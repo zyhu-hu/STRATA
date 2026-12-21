@@ -12,31 +12,34 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""``screamcast.initial_conditions.target_grid``: the bilinear remap of the rotated grid
-against scipy's bilinear interpolation and the rotated grid from arrays; window-only
-stores as ``scripts/ace/build_stores.py`` writes them.
+"""``screamcast.initial_conditions.target_grid``: the bilinear remap against scipy's
+bilinear interpolation, the grid of a window from the arrays of a toy cube, and the
+store ``scripts/ace/build_stores.py`` writes on it.
 """
 
 import numpy as np
-import pytest
 import scipy.interpolate
 import torch
 import zarr
 
-from screamcast.cubesphere_transforms import unstructured_to_6faces
-from screamcast.initial_conditions.layout import NCOL
+from screamcast.cubesphere_transforms import (
+    faces_to_unstructured,
+    unstructured_to_6faces,
+)
 from screamcast.initial_conditions.target_grid import (
     TargetGrid,
     bilinear_remap,
+    box_columns,
     nearest_values,
-    rotated_grid,
-    valid_columns,
+    window_grid,
+    window_target,
 )
-from screamcast.window._grid_rotation import GridRotation, latlon_to_xyz
+from screamcast.window._grid_rotation import latlon_to_xyz
 from scripts.ace import build_stores
-from tests.toy_cube import cube_latlon
+from tests.toy_cube import cube_area, cube_latlon
 
-BOX = [3, 256, 640, 1024, 1152]  # 384 rows x 128 columns of face 3
+FACE, TILE = 16, 2  # the toy cube: 8 x 8 tiles a face
+BOX = (3, 4, 12, 4, 12)  # a 2 x 2 window with its boundary tiles: 8 x 8 pixels
 
 NLAT, NLON = 7, 12  # 30 deg steps
 LATS = np.linspace(90, -90, NLAT)
@@ -103,113 +106,108 @@ def test_nearest_values_takes_each_target_from_its_nearest_source():
     np.testing.assert_array_equal(got["f"], pick)
 
 
-def _rotated(center, radians=False):
-    """``rotated_grid`` of the toy cube (8 x 8 pixels a face) as the native grid: lat
-    and lon stored in float32, in radians or degrees, and statics that carry the index
-    of their column. Also the native positions in degrees."""
-    lat, lon = (a.double().numpy().ravel() for a in cube_latlon(8, 0))
+def _flat(faces: np.ndarray) -> np.ndarray:
+    """``(6, FACE, FACE)`` -> the flat grid, element by element."""
+    return faces_to_unstructured(torch.from_numpy(faces), ne=FACE // 2, npg=2).numpy()
+
+
+def _native():
+    """The toy cube as a native grid: statics that carry the index of their column,
+    positions in degrees and areas, each flat."""
+    lat, lon = (_flat(a.double().numpy()) for a in cube_latlon(FACE, 0))
     index = np.arange(lat.size, dtype=np.float32)
-    stored = np.radians if radians else np.asarray
-    statics = {
-        "phis": index,
-        "lat": stored(lat).astype(np.float32),
-        "lon": stored(lon).astype(np.float32),
-        "sgh30": index + 0.5,
-        "landfrac": -index,
-    }
-    grid = rotated_grid(
-        center,
-        statics,
-        lat,
-        lon,
-        radians=radians,
-        nlat=NLAT,
-        nlon=NLON,
-        device=torch.device("cpu"),
+    statics = {"phis": index, "sgh30": index + 0.5, "landfrac": -index}
+    return statics, lat, lon, _flat(cube_area(FACE).astype(np.float32))
+
+
+def _grid(center):
+    statics, lat, lon, area = _native()
+    grid = window_grid(
+        center, 2, 2, TILE, statics, lat, lon, area, device=torch.device("cpu")
     )
-    return grid, lat, lon
+    return grid, lat, lon, area
 
 
-@pytest.mark.parametrize("radians", [False, True])
-def test_rotated_grid_puts_the_center_of_face_3_on_the_center(radians):
-    """The rotation recorded in the attributes moves the center of face 3 of the
-    native grid (on the toy cube at (0, -90)) to ``center``, and the positions the
-    grid keeps are the native points turned by it, stored in the units they came in."""
+def _box(flat: np.ndarray, face: int = BOX[0]) -> np.ndarray:
+    """The pixels of ``BOX`` on ``face`` of a flat field, ``(8, 8)``."""
+    faces = unstructured_to_6faces(torch.from_numpy(flat), ne=FACE // 2, npg=2)
+    return faces[face, BOX[1] : BOX[2], BOX[3] : BOX[4]].numpy()
+
+
+def test_box_columns_are_the_columns_of_the_face_layout():
+    columns = box_columns(BOX, FACE)
+    np.testing.assert_array_equal(columns, _box(np.arange(6 * FACE**2)))
+
+
+def test_a_window_grid_holds_the_turned_points_of_its_box():
+    """The rotation in the attributes moves the center of face 3 (on the toy cube at
+    (0, -90)) to ``center``; the grid's positions are the native points of the window
+    and its boundary tiles turned by it, its areas theirs."""
     center = (19.1417, -45.0)
-    grid, lat, lon = _rotated(center, radians)
-    matrix = GridRotation.from_attrs(grid.attrs).matrix
+    grid, lat, lon, area = _grid(center)
+    assert (grid.n_rows, grid.n_cols, grid.tile_size) == (2, 2, TILE)
+    assert grid.shape == (8, 8)
+    assert grid.to_attrs()["window_tiles"] == [2, 2]
+    matrix = grid.rotation.matrix
     face3 = np.array([0.0, -1.0, 0.0])
     np.testing.assert_allclose(matrix @ face3, latlon_to_xyz(*center), atol=1e-12)
-    turned = latlon_to_xyz(lat, lon) @ matrix.T
-    np.testing.assert_allclose(
-        latlon_to_xyz(grid.lat_deg, grid.lon_deg), turned, atol=1e-6
-    )
-    for name, deg in (("lat", grid.lat_deg), ("lon", grid.lon_deg)):
-        stored = grid.statics[name]
-        assert stored.dtype == np.float32
-        in_degrees = np.degrees(stored.astype(np.float64)) if radians else stored
-        np.testing.assert_array_equal(in_degrees, deg)
-    # the remap interpolates to those positions: the field that holds its own latitude
-    # is linear between the rows, so it comes out as the rotated latitudes
-    latitude = torch.from_numpy(np.repeat(LATS, NLON).astype(np.float32))[:, None]
-    np.testing.assert_allclose(grid.remap(latitude)[0].numpy(), grid.lat_deg, atol=1e-4)
+    turned = latlon_to_xyz(_box(lat), _box(lon)) @ matrix.T
+    got = latlon_to_xyz(grid.fields["lat"], grid.fields["lon"])
+    np.testing.assert_allclose(got, turned, atol=1e-6)
+    np.testing.assert_array_equal(grid.fields["area"], _box(area))
 
 
-def test_a_quarter_turn_about_the_pole_permutes_the_statics():
-    """Center (0, 0) turns the toy cube a quarter turn about the pole, which maps the
-    cube onto itself: every rotated point is a native point, so the rotated statics
-    are the native ones in another order, the same order for all three, each taken
-    from the native point at that position; the remap keeps a constant field."""
-    grid, lat, lon = _rotated((0.0, 0.0))
-    source = grid.statics["phis"].astype(int)  # the native column each one took
-    assert (source != np.arange(lat.size)).all()
-    np.testing.assert_array_equal(np.sort(source), np.arange(lat.size))
+def test_a_quarter_turn_takes_the_statics_of_the_face_it_lands_on():
+    """Center (0, 0) turns the toy cube a quarter turn about the pole, which puts face
+    3 on face 0, pixel on pixel: the window's phis, sgh30 and landfrac are the native
+    ones of the same pixels of face 0, and so are its positions."""
+    grid, lat, lon, _ = _grid((0.0, 0.0))
+    source = _box(np.arange(lat.size, dtype=np.float32), face=0)
+    np.testing.assert_array_equal(grid.fields["phis"], source)
+    np.testing.assert_array_equal(grid.fields["sgh30"], source + 0.5)
+    np.testing.assert_array_equal(grid.fields["landfrac"], -source)
     np.testing.assert_allclose(
-        latlon_to_xyz(grid.lat_deg, grid.lon_deg),
-        latlon_to_xyz(lat[source], lon[source]),
+        latlon_to_xyz(grid.fields["lat"], grid.fields["lon"]),
+        latlon_to_xyz(_box(lat, face=0), _box(lon, face=0)),
         atol=1e-6,
     )
-    np.testing.assert_array_equal(grid.statics["sgh30"], source + 0.5)
-    np.testing.assert_array_equal(grid.statics["landfrac"], -source)
-    ones = torch.ones(NLAT * NLON, 2)
-    np.testing.assert_allclose(grid.remap(ones).numpy(), 1.0, atol=1e-6)
 
 
-def test_valid_columns_are_exactly_the_box():
-    keep = valid_columns(BOX)
-    face, r0, r1, c0, c1 = BOX
-    assert keep.shape == (NCOL,) and keep.sum() == (r1 - r0) * (c1 - c0)
-    faces = unstructured_to_6faces(torch.from_numpy(keep), ne=1024, npg=2)
-    want = torch.zeros(6, 2048, 2048, dtype=torch.bool)
-    want[face, r0:r1, c0:c1] = True
-    assert torch.equal(faces, want)
-    # the readers' order: element (row // 2, col // 2), then pixel (row % 2, col % 2)
-    def col(r, c):
-        return face * 2048**2 + (r // 2 * 1024 + c // 2) * 4 + r % 2 * 2 + c % 2
+def test_the_columns_of_a_store_on_a_window_grid_are_its_pixels():
+    """Row-major, with the grid's statics and attributes; the remap interpolates to
+    its positions: the field that holds its own latitude is linear between the rows,
+    so it comes out as the grid's latitudes."""
+    grid, *_ = _grid((19.1417, -45.0))
+    target = window_target(grid, NLAT, NLON, torch.device("cpu"))
+    assert list(target.statics) == ["phis", "lat", "lon", "sgh30", "landfrac"]
+    for name, values in target.statics.items():
+        np.testing.assert_array_equal(values, grid.fields[name].ravel())
+    np.testing.assert_array_equal(target.lat_deg, grid.fields["lat"].ravel())
+    assert target.attrs == grid.to_attrs()
+    latitude = torch.from_numpy(np.repeat(LATS, NLON).astype(np.float32))[:, None]
+    np.testing.assert_allclose(
+        target.remap(latitude)[0].numpy(), target.lat_deg, atol=1e-4
+    )
 
-    assert keep[col(r1 - 1, c0)] and not keep[col(r1, c0)] and not keep[col(r0, c1)]
 
-
-@pytest.mark.parametrize("valid_box", [BOX, None])
-def test_a_window_only_store_holds_nan_outside_its_box(
-    monkeypatch, tmp_path, valid_box
-):
-    """With a box every array but lat and lon is the complete build's values on the box
-    and NaN elsewhere, and the store records the box next to the grid's attributes;
-    without one the store is the complete build."""
+def test_write_store_writes_every_field_of_the_columns(monkeypatch, tmp_path):
+    """The statics as given, coszr, and what ``build_ic`` yields, with the grid's
+    attributes on the store."""
+    ncol = 64
     names = ("phis", "lat", "lon", "sgh30", "landfrac")
     statics = {
-        n: np.arange(NCOL, dtype=np.float32) % (9 + i) for i, n in enumerate(names)
+        n: np.arange(ncol, dtype=np.float32) % (9 + i) for i, n in enumerate(names)
     }
-    zeros, written = np.zeros(NCOL), {}
-    remapped = torch.from_numpy(statics["sgh30"] + 0.5)  # the complete build's field
+    zeros, written = np.zeros(ncol), {}
+    remapped = torch.from_numpy(statics["sgh30"] + 0.5)
 
     def build_ic(state, remap, phis_dst, vert, p0):
         yield "T_2m", 0, remap(None)[0]
         yield "ps", 0, phis_dst
 
     class Writer:
-        def __init__(self, out, *args):
+        def __init__(self, out, n, *args):
+            assert n == ncol
             zarr.open_group(out, mode="w")
 
         def submit(self, name, j, data):
@@ -220,41 +218,13 @@ def test_a_window_only_store_holds_nan_outside_its_box(
 
     monkeypatch.setattr(build_stores, "build_ic", build_ic)
     monkeypatch.setattr(build_stores, "ChunkWriter", Writer)
-    grid = TargetGrid(
-        statics, zeros, zeros, lambda src: remapped[None], {"center": [19.0, -45.0]}
-    )
+    attrs = {"window_tiles": [2, 2], "tile_size": 2}
+    grid = TargetGrid(statics, zeros, zeros, lambda src: remapped[None], attrs)
     out = str(tmp_path / "s.zarr")
     kw = dict(source="", history="", writers=None, device=torch.device("cpu"))
-    build_stores.write_store(
-        out, None, "2024-10-02T12", grid, {}, 0.0, **kw, valid_box=valid_box
-    )
-    attrs = dict(zarr.open_group(out).attrs)
+    build_stores.write_store(out, None, "2024-10-02T12", grid, {}, 0.0, **kw)
+    assert dict(zarr.open_group(out).attrs) == attrs
     want = {"T_2m": remapped.numpy(), "ps": statics["phis"], **statics}
-    if valid_box is None:
-        assert attrs == {"center": [19.0, -45.0]}
-        for name, values in want.items():
-            np.testing.assert_array_equal(written[name], values, err_msg=name)
-        assert np.isfinite(written["coszr"]).all()
-        return
-    assert attrs == {"center": [19.0, -45.0], "valid_box": BOX}
-    keep = valid_columns(BOX)
     for name, values in want.items():
-        expected = values if name in ("lat", "lon") else np.where(keep, values, np.nan)
-        np.testing.assert_array_equal(written[name], expected, err_msg=name)
-    assert np.isfinite(written["coszr"][keep]).all()
-    assert np.isnan(written["coszr"][~keep]).all()
-
-
-def test_validate_zarr_checks_the_box_of_a_window_only_store(tmp_path):
-    out = str(tmp_path / "s.zarr")
-    root = build_stores.create_ic_store(out, NCOL, "2024-10-02T12:00:00", "test", "")
-    keep = valid_columns(BOX)
-    u = np.where(keep, 1.0, np.nan).astype(np.float32)
-    root.attrs["valid_box"] = BOX
-    root["U"][0, 0] = u
-    zarr.consolidate_metadata(out)
-    build_stores.validate_zarr(out, "2024-10-02T12:00:00")
-    u[np.flatnonzero(keep)[-1]] = np.nan
-    root["U"][0, 0] = u
-    with pytest.raises(SystemExit, match="non-finite"):
-        build_stores.validate_zarr(out, "2024-10-02T12:00:00")
+        np.testing.assert_array_equal(written[name], values, err_msg=name)
+    assert np.isfinite(written["coszr"]).all()

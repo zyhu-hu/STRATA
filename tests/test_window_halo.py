@@ -17,7 +17,7 @@
 The toy grid is a real gnomonic equiangular cube with its halo extension, so the KNN
 halo copies intra-face points exactly as on ne1024pg2, in ne1024pg2's face layout
 (equatorial faces: rows north, columns east; face 5 the north pole). Windows are
-centered on face 3 (``--window-tiles``). The expectations are a closed-form blend of
+centered on face 3. The expectations are a closed-form blend of
 the drivers and equality with a global run.
 """
 
@@ -35,7 +35,6 @@ from screamcast.window._topology import (
     WindowTileTopology,
     centered_outer_box,
     centered_window,
-    check_valid_boxes,
 )
 from tests.toy_cube import cube_latlon
 
@@ -82,12 +81,30 @@ def _halo(topology, grid):
     """The window's halo exchange, or for a global topology the KNN halo with one
     neighbour, which copies the points of a tile's own face."""
     lat, lon = grid
-    kw = dict(lon=lon, lat=lat, pad_width_data=PAD, device=torch.device("cpu"))
     if isinstance(topology, WindowTileTopology):
-        return WindowHaloPadding.from_padded_face_grid(topology=topology, **kw)
+        # the positions on the window and its boundary tiles, as a window grid has them
+        interior = (..., slice(PAD, PAD + FACE), slice(PAD, PAD + FACE))
+        return WindowHaloPadding.from_box(
+            topology=topology,
+            lat=_box(topology, lat[interior]),
+            lon=_box(topology, lon[interior]),
+            device=torch.device("cpu"),
+        )
     return DistributedTileKNNHaloPadding_AllGather.from_padded_face_grid(
-        topology=topology, k=1, **kw
+        topology=topology,
+        k=1,
+        lon=lon,
+        lat=lat,
+        pad_width_data=PAD,
+        device=torch.device("cpu"),
     )
+
+
+def _box(topology: WindowTileTopology, faces: torch.Tensor) -> torch.Tensor:
+    """The window and its boundary tiles cut out of ``(..., 6, F, F)`` face-major
+    fields: what a window's grid file and stores hold."""
+    face, r0, r1, c0, c1 = topology.outer_pixel_box()
+    return faces[..., face, r0:r1, c0:c1].clone()
 
 
 def _tiles(field: torch.Tensor, tiles) -> torch.Tensor:
@@ -202,23 +219,6 @@ def test_the_outer_box_of_a_run_without_its_topology(size):
     assert box == WindowTileTopology.centered(*size, **kw).outer_pixel_box()
 
 
-def test_a_store_must_hold_the_box_a_run_reads():
-    needed = centered_outer_box(3, 2, tile_size=TILE, face_size=FACE)
-    face, r0, r1, c0, c1 = needed
-    larger = [face, r0 - 1, r1 + 1, c0 - TILE, c1 + TILE]
-    check_valid_boxes({"a": None, "b": list(needed), "c": larger}, needed)
-    check_valid_boxes({"a": None}, None)
-    for i in range(1, 5):  # one side 1 px short
-        smaller = list(needed)
-        smaller[i] += 1 if i % 2 else -1
-        with pytest.raises(ValueError, match="--window-tiles: s holds only"):
-            check_valid_boxes({"s": smaller}, needed)
-    with pytest.raises(ValueError, match="the run needs"):
-        check_valid_boxes({"s": [face - 1, *larger[1:]]}, needed)
-    with pytest.raises(ValueError, match="global run"):
-        check_valid_boxes({"s": larger}, None)
-
-
 class _StencilModel:
     """Deterministic local 'network': a fixed nonlinear 5-point stencil on the padded
     tile (edges replicated), so each tile's output depends on its whole halo."""
@@ -252,14 +252,14 @@ def _driver_boundary(size, ic, drivers, smooth_px):
     topo = _topology(size)
     boundary = DriverBoundary(
         topology=topo,
-        ic_box=topo.outer_box(ic),
-        driver0=topo.outer_box(drivers[0.0]),
+        ic_box=_box(topo, ic),
+        driver0=_box(topo, drivers[0.0]),
         smooth_px=smooth_px,
         device=torch.device("cpu"),
     )
     for h, field in drivers.items():
         if h:
-            boundary.add(h, topo.outer_box(field))
+            boundary.add(h, _box(topo, field))
     return topo, boundary
 
 
@@ -308,7 +308,7 @@ def test_a_perfect_boundary_reproduces_the_global_run(grid, size):
         states.append(state)
 
     def box(tiles):
-        return r_topo.outer_box(g_topo.gather_tiles_to_faces(tiles)[0])
+        return _box(r_topo, g_topo.gather_tiles_to_faces(tiles)[0])
 
     boundary = DriverBoundary(
         topology=r_topo,

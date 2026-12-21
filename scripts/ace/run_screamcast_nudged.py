@@ -83,7 +83,13 @@ from screamcast.distributed_state_fetch import (
     fetch_local_tiles,
     load_full_face_scream_state,
 )
-from screamcast.drivers import build_driver_boundary, load_driver, resolve_drivers
+from screamcast.drivers import (
+    build_driver_boundary,
+    load_driver,
+    load_window_box,
+    load_window_grid,
+    resolve_drivers,
+)
 from screamcast.earth2studio_wrappers import ScreamcastModel
 from screamcast.history import history_entry
 from screamcast.horizontal_regridding import (
@@ -101,11 +107,9 @@ from screamcast.sht_omega_filter import DistributedSHTHighpass
 from screamcast.tile_jitter import JitteredModel
 from screamcast.vertical_interpolation import log_pressure_interpolate
 from screamcast.window import (
-    GridRotation,
     WindowHaloPadding,
     WindowTileTopology,
-    centered_outer_box,
-    check_valid_boxes,
+    check_stores_on_grid,
 )
 from screamcast.zarr_writer import (
     FaceZarrWriteStep,
@@ -275,14 +279,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--window-tiles",
+        "--window-grid",
         default=None,
-        metavar="N,M",
+        metavar="GRID",
         help=(
-            "Regional window: predict only N rows by M columns of tiles around the "
-            "center of cube face 3, inside a one-tile frame of boundary tiles (1 <= "
-            "N, M <= tiles per face side - 2). Needs --correction none. See "
-            "docs/window.md."
+            "Regional window: the grid file of the window (scripts/ace/"
+            "build_stores.py grid). Only the window's tiles are predicted, inside a "
+            "one-tile frame of boundary tiles; --ic-store and --driver-stores must be "
+            "built on this grid (build_stores.py stores --grid): they hold nothing else. "
+            "Needs --correction none. See docs/window.md."
         ),
     )
     parser.add_argument(
@@ -290,10 +295,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="+",
         default=None,
         help=(
-            "Driver of the boundary tiles of --window-tiles and of --replay: one-frame "
+            "Driver of the boundary tiles of --window-grid and of --replay: one-frame "
             "stores from scripts/ace/build_stores.py, one per driver time (a missing "
-            "0 h driver is the initial condition). Without this option the driver is "
-            "SCREAM_MAIN_ZARR_PATH every --driver-every-hours (not with --ic-store)."
+            "0 h driver is the initial condition). A global --replay without this "
+            "option is driven by SCREAM_MAIN_ZARR_PATH every --driver-every-hours "
+            "(not with --ic-store)."
         ),
     )
     parser.add_argument(
@@ -495,7 +501,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Compute area-weighted regional averages (global, land, ocean, "
             "tropics, extratropics) every step and write them to a netCDF "
             "file alongside the zarr output. Default: on for global runs, off "
-            "with --window-tiles (a window can miss a whole region, e.g. the "
+            "with --window-grid (a window can miss a whole region, e.g. the "
             "extratropics, and then the averages fail at start-up)."
         ),
     )
@@ -526,7 +532,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     if args.regional_averages is None:
-        args.regional_averages = args.window_tiles is None
+        args.regional_averages = args.window_grid is None
     return args
 
 
@@ -762,25 +768,16 @@ def load_scrip_lonlat(path: str) -> dict:
         }
 
 
-def load_rotated_scrip_lonlat(path: str, rotation: GridRotation) -> dict:
-    """``load_scrip_lonlat`` on the grid turned by ``rotation``: the true positions of
-    the rotated points (rotated in float64, then float32)."""
-    with xr.open_dataset(path) as ds:
-        lat, lon = rotation.apply_stored(
-            np.asarray(ds["grid_center_lat"].values, dtype=np.float64),
-            np.asarray(ds["grid_center_lon"].values, dtype=np.float64),
-            radians=False,
-        )
-    return {"lon": lon.astype(np.float32), "lat": lat.astype(np.float32)}
-
-
-def parse_window_tiles(text: str) -> tuple[int, int]:
-    """``--window-tiles "N,M"`` -> ``(N, M)``: N rows (south to north) by M columns."""
-    parts = text.split(",")
-    if len(parts) != 2:
-        raise ValueError(f"--window-tiles needs N,M, got {text!r}")
-    n_rows, n_cols = (int(v) for v in parts)
-    return n_rows, n_cols
+def box_on_faces(
+    box: np.ndarray, pixel_box: tuple[int, int, int, int, int], fill: float
+) -> np.ndarray:
+    """A field of a window grid in the face layout of the output store: ``(6, 2048,
+    2048)`` float32 of ``fill`` with ``box`` at ``pixel_box`` (``(face, r0, r1, c0,
+    c1)``, half-open)."""
+    face, r0, r1, c0, c1 = pixel_box
+    faces = np.full((6, 2048, 2048), fill, dtype=np.float32)
+    faces[face, r0:r1, c0:c1] = box
+    return faces
 
 
 def main() -> None:
@@ -827,37 +824,40 @@ def main() -> None:
                 f"initial_time {t0}."
             )
 
-    regional = args.window_tiles is not None
-    window_tiles = parse_window_tiles(args.window_tiles) if regional else None
+    regional = args.window_grid is not None
+    window_grid = load_window_grid(args.window_grid) if regional else None
     if regional:
         if correction != "none":
-            raise ValueError("--window-tiles needs --correction none")
+            raise ValueError("--window-grid needs --correction none")
         if args.pressure_levels is not None:
-            raise ValueError("--pressure-levels does not support --window-tiles yet")
+            raise ValueError("--pressure-levels does not support --window-grid yet")
         if args.boundary_smooth_px < 1:
             raise ValueError("--boundary-smooth-px must be >= 1")
-        outer = [(n + 2) * args.tile_size for n in window_tiles]
+        if tile_size != window_grid.tile_size:
+            raise ValueError(
+                f"--tile-size {tile_size} is not the grid's {window_grid.tile_size} "
+                f"({args.window_grid})"
+            )
+        outer = window_grid.shape
         if any(side % args.boundary_smooth_px for side in outer):
             raise ValueError(
                 f"--boundary-smooth-px {args.boundary_smooth_px} must divide the "
                 f"window with its boundary tiles, {outer[0]} x {outer[1]} px"
             )
-        if not args.driver_stores and args.ic_store is not None:
+        if args.ic_store is None or not args.driver_stores:
             raise ValueError(
-                "--window-tiles with --ic-store needs --driver-stores "
-                "(the IC store holds one frame)"
+                "--window-grid needs --ic-store and --driver-stores, built on the "
+                "grid with build_stores.py --grid"
             )
         if args.halo_channel_chunk != 0:
-            logger.info("--window-tiles: halo exchange with every channel at once")
+            logger.info("--window-grid: halo exchange with every channel at once")
             args.halo_channel_chunk = 0
         if args.sht_omega_lmax > 0:
             # The l < lmax omega modes are global; a window cannot know them.
-            logger.warning(
-                "--window-tiles: omega SHT high-pass OFF (a global operator)"
-            )
+            logger.warning("--window-grid: omega SHT high-pass OFF (a global operator)")
             args.sht_omega_lmax = 0
     elif args.driver_stores and not args.replay:
-        raise ValueError("--driver-stores needs --window-tiles or --replay")
+        raise ValueError("--driver-stores needs --window-grid or --replay")
     level_ramp = None
     if args.replay_level_ramp is not None:
         if not args.replay:
@@ -879,34 +879,22 @@ def main() -> None:
                 "(the IC store holds one frame)"
             )
 
-    # the grid of the stores; the SCREAM_MAIN_ZARR_PATH initial condition is native
+    # the stores of a window run are on its grid; those of a global run on the native
     ic_stores = [args.ic_store] if args.ic_store is not None else []
     profile = os.getenv("SCREAM_ZARR_PROFILE", "")
     store_attrs = {
         path: open_consolidated_zarr_group(path, profile).attrs
         for path in ic_stores + list(args.driver_stores or [])
     }
-    rotation = GridRotation.shared_by(store_attrs)
-    check_valid_boxes(  # window-only stores (build_stores.py --window-tiles)
-        {path: attrs.get("valid_box") for path, attrs in store_attrs.items()},
-        (
-            centered_outer_box(*window_tiles, tile_size=args.tile_size, face_size=2048)
-            if regional
-            else None
-        ),
-    )
-    if rotation is not None and args.ic_store is None:
-        raise ValueError(
-            f"--driver-stores {args.driver_stores[0]} is on another grid than the "
-            f"initial condition (rotation {rotation.to_attrs()}, initial condition "
-            "none): build every store with the same --center"
-        )
-    if rotation is not None and args.window_tiles is None:
-        raise ValueError(
-            f"--ic-store {args.ic_store} is on a grid rotated to "
-            f"{rotation.center}: it needs --window-tiles (a global run "
-            "needs the native grid)"
-        )
+    if regional:
+        check_stores_on_grid(window_grid.to_attrs(), store_attrs)
+    for path, attrs in store_attrs.items():
+        if not regional and ("window_tiles" in attrs or "rotation_center" in attrs):
+            raise ValueError(
+                f"{path} is a store of a regional window: a global run needs stores "
+                "on the native grid (build_stores.py --map); a window run takes its "
+                "grid file with --window-grid"
+            )
 
     DistributedManager.initialize()
     dist_mgr = DistributedManager()
@@ -919,16 +907,19 @@ def main() -> None:
         logger.setLevel(logging.CRITICAL + 1)
 
     npg = 2
-    if rotation is not None:
-        # the true positions of the points of the stores' rotated grid
-        grid_tgt = load_rotated_scrip_lonlat(args.grid_tgt, rotation)
-        logger.info("grid rotated to put face 3's center at %s", rotation.center)
+    nside = 1024 * npg  # 2048
+    pad_width_data = 512
+    if regional:
+        logger.info(
+            "window grid %s: face 3's center at %s",
+            args.window_grid,
+            window_grid.rotation.center,
+        )
     else:
         grid_tgt = load_scrip_lonlat(args.grid_tgt)
-    ne_padded = 1536
-    pad_width_data = 512
-    lon = unstructured_to_6faces(torch.from_numpy(grid_tgt["lon"]), ne_padded, npg)
-    lat = unstructured_to_6faces(torch.from_numpy(grid_tgt["lat"]), ne_padded, npg)
+        ne_padded = 1536
+        lon = unstructured_to_6faces(torch.from_numpy(grid_tgt["lon"]), ne_padded, npg)
+        lat = unstructured_to_6faces(torch.from_numpy(grid_tgt["lat"]), ne_padded, npg)
 
     model = load_forecast_model(
         checkpoint_path,
@@ -948,11 +939,14 @@ def main() -> None:
         halo_width=args.halo_width,
     )
     if regional:
-        topology = WindowTileTopology.centered(*window_tiles, **topology_args)
+        topology = WindowTileTopology.centered(
+            window_grid.n_rows, window_grid.n_cols, **topology_args
+        )
         logger.info(
-            "REGIONAL window --window-tiles %s (face, rows, cols: %s): %d tiles, "
+            "REGIONAL window of %d x %d tiles (face, rows, cols: %s): %d tiles, "
             "%d boundary tiles",
-            args.window_tiles,
+            window_grid.n_rows,
+            window_grid.n_cols,
             topology.window,
             topology.total_tiles,
             len(topology.boundary_tiles),
@@ -962,16 +956,21 @@ def main() -> None:
     my_tiles = topology.local_tiles
     tile_size = topology.tile_size
 
-    halo_class = (
-        WindowHaloPadding if regional else DistributedTileKNNHaloPadding_AllGather
-    )
-    halo_exchange = halo_class.from_padded_face_grid(
-        topology=topology,
-        lon=lon,
-        lat=lat,
-        pad_width_data=pad_width_data,
-        device=device,
-    )
+    if regional:
+        halo_exchange = WindowHaloPadding.from_box(
+            topology=topology,
+            lat=torch.from_numpy(window_grid.fields["lat"]),
+            lon=torch.from_numpy(window_grid.fields["lon"]),
+            device=device,
+        )
+    else:
+        halo_exchange = DistributedTileKNNHaloPadding_AllGather.from_padded_face_grid(
+            topology=topology,
+            lon=lon,
+            lat=lat,
+            pad_width_data=pad_width_data,
+            device=device,
+        )
     logger.info("local lat/lon shape %s", halo_exchange.lon_deg.shape)
     halo_exchange.to(device)
     pad = channel_chunked(args.halo_channel_chunk)(halo_exchange)
@@ -1130,9 +1129,9 @@ def main() -> None:
         ),
         "tile_jitter": args.tile_jitter,
         "tile_jitter_mode": args.tile_jitter_mode if args.tile_jitter > 0 else None,
-        "window_tiles": args.window_tiles,
+        "window_grid": args.window_grid,
         "window": ",".join(str(v) for v in topology.window) if regional else None,
-        **(rotation.to_attrs() if rotation is not None else {}),
+        **(window_grid.to_attrs() if regional else {}),
         "driver_stores": list(args.driver_stores or []),
         "replay": args.replay,
         "replay_every_hours": args.replay_every_hours if args.replay else None,
@@ -1166,18 +1165,23 @@ def main() -> None:
                 if kept:
                     filtered[k] = kept
         grouped_variables = filtered
-    nside = 1024 * npg  # 2048
-    # Extract interior lon/lat from the padded face grid [6, 3072, 3072]
-    lat_face = lat[
-        :,
-        pad_width_data : pad_width_data + nside,
-        pad_width_data : pad_width_data + nside,
-    ].numpy()
-    lon_face = lon[
-        :,
-        pad_width_data : pad_width_data + nside,
-        pad_width_data : pad_width_data + nside,
-    ].numpy()
+    if regional:
+        # the window grid's positions in the face layout of the output store
+        pixel_box = topology.outer_pixel_box()
+        lat_face = box_on_faces(window_grid.fields["lat"], pixel_box, np.nan)
+        lon_face = box_on_faces(window_grid.fields["lon"], pixel_box, np.nan)
+    else:
+        # Extract interior lon/lat from the padded face grid [6, 3072, 3072]
+        lat_face = lat[
+            :,
+            pad_width_data : pad_width_data + nside,
+            pad_width_data : pad_width_data + nside,
+        ].numpy()
+        lon_face = lon[
+            :,
+            pad_width_data : pad_width_data + nside,
+            pad_width_data : pad_width_data + nside,
+        ].numpy()
 
     hyam, hybm, _ = scream_data.to_hybrid_vertical_coordinates()
     hyam = hyam.astype(np.float32)
@@ -1339,8 +1343,12 @@ def main() -> None:
         entries = {
             p: data_catalog.ic_store(p, profile) for p in args.driver_stores or []
         }
+        # a window's stores are read as boxes, a global run's through a data source
         drivers = resolve_drivers(
-            {p: (e.reference_time, e.to_data_source()) for p, e in entries.items()},
+            {
+                p: (e.reference_time, e.to_zarr() if regional else e.to_data_source())
+                for p, e in entries.items()
+            },
             t0,
             main_source=ds,
             every_hours=args.driver_every_hours,
@@ -1354,12 +1362,20 @@ def main() -> None:
             raise ValueError(
                 f"--replay needs whole hours: {n_steps} steps of {dt_hours * 60:g} min"
             )
+        if regional:
+            area_face = box_on_faces(window_grid.fields["area"], pixel_box, 0.0)
+        else:
+            area_face = np.asarray(load_grid_area_face(GRID_PATH, ne=1024, npg=npg))
+
+        def local_tiles(faces: np.ndarray) -> np.ndarray:
+            return topology.faces_to_local_tiles(torch.from_numpy(faces)).numpy()
+
         replay = Replay(
             in_vars=list(in_coords["variable"]),
             replay_vars=args.replay_vars.split(","),
-            lat_face=lat_face,
-            lon_face=lon_face,
-            area_face=np.asarray(load_grid_area_face(GRID_PATH, ne=1024, npg=npg)),
+            lat_tiles=local_tiles(lat_face),
+            lon_tiles=local_tiles(lon_face),
+            area_tiles=local_tiles(area_face),
             topology=topology,
             ell_half=args.replay_ell_half,
             window_steps=args.replay_every_hours * steps_per_hour,
@@ -1380,42 +1396,55 @@ def main() -> None:
             len(replay.channels),
         )
 
-        def replay_driver(hours: float, full: torch.Tensor) -> None:
+        def replay_driver(hours: float, tiles: torch.Tensor) -> None:
+            """``tiles``: a driver state on this rank's tiles, ``(1, C, tiles, ts, ts)``."""
             if hours in replay.analyses:
-                replay.add_driver(int(hours), topology.faces_to_local_tiles(full))
+                replay.add_driver(int(hours), tiles)
                 logger.info("replay driver +%g h loaded", hours)
 
     logger.info("opening initial condition")
+    in_vars = list(in_coords["variable"])
     boundary = None
-    if isinstance(topology, WindowTileTopology):
-        full_faces = load_full_face_scream_state(
-            t0,
-            in_coords["variable"],
-            topology.face_size,
-            ds,
-            device,
-            args.ace_fetch_channel_chunk,
-            topology.world_size,
-            topology.rank,
-        )
-        x0 = topology.faces_to_local_tiles(full_faces)
+    if regional:
+        origin = pixel_box[1], pixel_box[3]
+
+        def window_box(root: zarr.Group) -> torch.Tensor:
+            return load_window_box(root, in_vars, window_grid.shape, device)
+
+        def box_tiles(box: torch.Tensor) -> torch.Tensor:
+            return topology.box_to_tiles(box[None], topology.local_tiles, origin)
+
+        def driver_tiles(driver) -> torch.Tensor:
+            return box_tiles(window_box(driver[1]))
+
+        ic_box = window_box(open_consolidated_zarr_group(args.ic_store, profile))
+        x0 = box_tiles(ic_box)
         coords = topology.interior_coords(in_coords, time=np.array([t0]))
-        ic_box = topology.outer_box(full_faces[0])
-        del full_faces
         boundary = build_driver_boundary(
             topology=topology,
             ic_box=ic_box,
             drivers=drivers,
-            in_vars=list(in_coords["variable"]),
+            load_box=lambda driver: window_box(driver[1]),
             last_hours=(n_steps - 1) * dt_hours,  # the last step pads at this time
             smooth_px=args.boundary_smooth_px,
-            channel_chunk=args.ace_fetch_channel_chunk,
             device=device,
-            on_driver=replay_driver,
+            on_driver=(
+                None
+                if replay is None
+                else lambda hours, box: replay_driver(hours, box_tiles(box))
+            ),
         )
         del ic_box
         halo_exchange.boundary_source = boundary
     else:
+
+        def driver_tiles(driver) -> torch.Tensor:
+            return topology.faces_to_local_tiles(
+                load_driver(
+                    driver, in_vars, topology, device, args.ace_fetch_channel_chunk
+                )
+            )
+
         x0, coords = fetch_local_tiles(
             ds,
             in_coords,
@@ -1425,16 +1454,10 @@ def main() -> None:
             args.ace_fetch_channel_chunk,
         )
     logger.info("initial condition loaded")
-    in_vars = list(in_coords["variable"])
     if replay is not None:
         for driver in drivers:
             if driver[0] in replay.analyses and int(driver[0]) not in replay.drivers:
-                replay_driver(
-                    driver[0],
-                    load_driver(
-                        driver, in_vars, topology, device, args.ace_fetch_channel_chunk
-                    ),
-                )
+                replay_driver(driver[0], driver_tiles(driver))
 
     wind_mask = torch.zeros(1, len(in_vars), 1, 1, 1, device=device)
     for i, var_name in enumerate(in_vars):
@@ -1578,7 +1601,7 @@ def main() -> None:
     regional_output_path = ""
     if regional and not args.regional_averages:
         logger.info(
-            "regional averages off for the --window-tiles window "
+            "regional averages off for the --window-grid window "
             "(pass --regional-averages to compute them)"
         )
     if args.regional_averages:
@@ -1586,8 +1609,16 @@ def main() -> None:
             args.regional_averages_output or f"{output_path}_regional_averages.nc"
         )
         logger.info("regional-averages output: %s", regional_output_path)
-        area_face = load_grid_area_face(GRID_PATH, ne=1024, npg=npg)
-        landfrac_face = load_landfrac_face(scream_data, ne=1024, npg=npg)
+        if regional:
+            area_face = torch.from_numpy(
+                box_on_faces(window_grid.fields["area"], pixel_box, 0.0)
+            )
+            landfrac_face = torch.from_numpy(
+                box_on_faces(window_grid.fields["landfrac"], pixel_box, 0.0)
+            )
+        else:
+            area_face = load_grid_area_face(GRID_PATH, ne=1024, npg=npg)
+            landfrac_face = load_landfrac_face(scream_data, ne=1024, npg=npg)
         lat_face_t = torch.from_numpy(lat_face).to(torch.float32)
         # Use un-filtered grouping so every output channel is averaged,
         # independent of --output-variables / --output-levels zarr filters.

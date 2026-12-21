@@ -22,11 +22,11 @@ north there (``center_rotation``), so a window centered on that face is centered
 point and never meets a face edge.
 
 ``GridRotation`` is such a rotation: ``GridRotation.to_center`` builds it from the
-native grid, ``apply`` moves points. A store built on the rotated grid
-(``scripts/ace/build_stores.py --center``) holds the true positions in its
-``lat``/``lon`` and records the rotation in its attributes (``GridRotation.to_attrs``);
-a store without them is on the native grid; ``GridRotation.shared_by`` gives the
-rotation of a run's stores from their attributes. Nothing here reads a file.
+native grid, ``apply`` moves points. The grid file of a window
+(``scripts/ace/build_stores.py grid``) holds the true positions in its ``lat``/``lon``
+and records the rotation in its attributes (``GridRotation.to_attrs``), as does every
+store built on it; a store without them is on the native grid. Nothing here reads a
+file.
 """
 
 from __future__ import annotations
@@ -146,23 +146,6 @@ class GridRotation:
         matrix = np.asarray(found["rotation_matrix"], np.float64).reshape(3, 3)
         return cls(center=(lat0, lon0), matrix=matrix)
 
-    @classmethod
-    def shared_by(cls, stores: Mapping[str, Mapping]) -> GridRotation | None:
-        """The rotation shared by ``stores``, given as ``{path: attributes}``; None for
-        native-grid stores (and for no store). Stores on different grids are refused."""
-        found = {path: _stored_rotation(attrs) for path, attrs in stores.items()}
-        if not found:
-            return None
-        first, rotation = next(iter(found.items()))
-        for path, other in found.items():
-            if other != rotation:
-                raise ValueError(
-                    f"{path} is on another grid than {first} (rotation "
-                    f"{other or 'none'} and {rotation or 'none'}): build every store "
-                    "with the same --center"
-                )
-        return cls.from_attrs(rotation)
-
     def to_attrs(self) -> dict:
         """The store attributes that record the rotation."""
         return {
@@ -182,17 +165,3 @@ class GridRotation:
             xyz = latlon_to_xyz(lat_deg[s], lon_deg[s]) @ self.matrix.T
             lat_out[s], lon_out[s] = xyz_to_latlon(xyz, signed_lon)
         return lat_out, lon_out
-
-    def apply_stored(
-        self, lat: np.ndarray, lon: np.ndarray, radians: bool
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """``apply`` to lat/lon as a file stores them, keeping their units (``radians``
-        or degrees), dtype and lon range (signed if any stored longitude is negative)."""
-        lat_deg = np.asarray(lat, np.float64)
-        lon_deg = np.asarray(lon, np.float64)
-        if radians:
-            lat_deg, lon_deg = np.degrees(lat_deg), np.degrees(lon_deg)
-        lat_new, lon_new = self.apply(lat_deg, lon_deg, bool(lon_deg.min() < 0))
-        if radians:
-            lat_new, lon_new = np.radians(lat_new), np.radians(lon_new)
-        return lat_new.astype(lat.dtype), lon_new.astype(lon.dtype)

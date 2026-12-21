@@ -208,8 +208,9 @@ class Replay(torch.nn.Module):
 
     ``plan`` is the ``replay_plan`` of an ``n_hours`` run replayed every ``every_hours``
     with driver states at ``driver_hours``, ``analyses`` its analysis hours (a schedule
-    without one is refused), and ``run`` executes it. ``lat_face``, ``lon_face``
-    (degrees) and ``area_face`` (steradians) are the ``(6, n, n)`` grid. Driver states
+    without one is refused), and ``run`` executes it. ``lat_tiles``, ``lon_tiles``
+    (degrees) and ``area_tiles`` (steradians) are this rank's interior tiles,
+    ``(tiles, ts, ts)``. Driver states
     are added with ``add_driver`` as this rank's interior tiles; ``increment`` returns
     the forcing added after each step of the window centered on an analysis.
     With ``omega_lmax > 0`` (the run's omega high-pass) the omega increment keeps no
@@ -228,9 +229,9 @@ class Replay(torch.nn.Module):
         *,
         in_vars: list[str],
         replay_vars: list[str],
-        lat_face: np.ndarray,
-        lon_face: np.ndarray,
-        area_face: np.ndarray,
+        lat_tiles: np.ndarray,
+        lon_tiles: np.ndarray,
+        area_tiles: np.ndarray,
         topology: TileTopology,
         ell_half: float,
         window_steps: int,
@@ -268,14 +269,9 @@ class Replay(torch.nn.Module):
         self.window_steps = int(window_steps)
         self.drivers: dict[int, torch.Tensor] = {}
 
-        def local(a: np.ndarray) -> torch.Tensor:  # (6, n, n) -> (tiles, ts, ts)
-            return topology.faces_to_local_tiles(
-                torch.from_numpy(np.ascontiguousarray(a))
-            )
-
-        lat_l = local(lat_face).double().numpy()
-        lon_l = local(lon_face).double().numpy()
-        area_l = local(area_face).double().numpy()
+        lat_l = np.asarray(lat_tiles, np.float64)
+        lon_l = np.asarray(lon_tiles, np.float64)
+        area_l = np.asarray(area_tiles, np.float64)
         self.tile_shape = lat_l.shape
         self.register_buffer(
             "colat_fine",

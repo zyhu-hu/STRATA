@@ -509,8 +509,7 @@ def test_latlon_units_must_match_the_values(tmp_path):
                 "lon": ("ncol", convert(lon_deg), {"units": units}),
             }
         ).to_netcdf(path)
-        _, _, lat, lon, radians = load_latlon(str(path))
-        assert radians == (units == "radians")
+        _, _, lat, lon = load_latlon(str(path))
         np.testing.assert_allclose(lat, lat_deg, atol=1e-5)
         np.testing.assert_allclose(lon, lon_deg, atol=1e-4)
 

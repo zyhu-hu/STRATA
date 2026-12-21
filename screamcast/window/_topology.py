@@ -66,32 +66,6 @@ def centered_outer_box(
     return face, (i0 - 1) * ts, (i1 + 1) * ts, (j0 - 1) * ts, (j1 + 1) * ts
 
 
-def check_valid_boxes(
-    boxes: dict[str, list[int] | None], needed: Window | None
-) -> None:
-    """Refuse a store that lacks what a run reads. ``boxes``: each store's
-    ``valid_box`` attribute (None: a complete store); ``needed``: the outer pixel box of
-    a window run (``centered_outer_box``), None for a global run."""
-    for path, box in boxes.items():
-        if box is None:
-            continue
-        if needed is None:
-            raise ValueError(
-                f"{path} holds only the box {list(box)} (face, rows, columns in pixels) "
-                "and a global run (no --window-tiles) needs complete stores: rebuild "
-                "it without build_stores.py --window-tiles"
-            )
-        face, r0, r1, c0, c1 = box
-        f, a0, a1, b0, b1 = needed
-        if not (f == face and r0 <= a0 and a1 <= r1 and c0 <= b0 and b1 <= c1):
-            raise ValueError(
-                f"--window-tiles: {path} holds only the box {list(box)} (face, rows, "
-                f"columns in pixels); the run needs {list(needed)}: rebuild it with "
-                "build_stores.py --window-tiles and --tile-size whose box covers this "
-                "run's, or without --window-tiles"
-            )
-
-
 @dataclass(frozen=True, kw_only=True)
 class WindowTileTopology(TileTopology):
     """A ``TileTopology`` restricted to a window: only the tiles of ``window`` (``(face,
@@ -161,12 +135,6 @@ class WindowTileTopology(TileTopology):
         face, r0, r1, c0, c1 = self.window_pixel_box()
         ts = self.tile_size
         return face, r0 - ts, r1 + ts, c0 - ts, c1 + ts
-
-    def outer_box(self, x: torch.Tensor) -> torch.Tensor:
-        """A copy of the window and its boundary tiles cut out of ``(..., 6, n, n)`` face-major
-        fields (a copy, so the fields can be freed)."""
-        face, r0, r1, c0, c1 = self.outer_pixel_box()
-        return x[..., face, r0:r1, c0:c1].clone()
 
     def _tile_offsets(self, tiles: list[Tile], origin: tuple[int, int]):
         face = self.window[0]

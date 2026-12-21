@@ -15,21 +15,27 @@
 """Regional windows: a rectangle of tiles on one face of a rotated cubed sphere, its
 halo exchange with driver boundary tiles, and the rotation (``docs/window.md``)."""
 
+from screamcast.window._grid import (
+    GRID_FIELDS,
+    WindowGrid,
+    check_stores_on_grid,
+)
 from screamcast.window._grid_rotation import GridRotation
 from screamcast.window._halo import DriverBoundary, WindowHaloPadding
 from screamcast.window._topology import (
     WINDOW_FACE,
     WindowTileTopology,
     centered_outer_box,
-    check_valid_boxes,
 )
 
 __all__ = [
     "DriverBoundary",
+    "GRID_FIELDS",
     "GridRotation",
     "WINDOW_FACE",
+    "WindowGrid",
     "WindowHaloPadding",
     "WindowTileTopology",
     "centered_outer_box",
-    "check_valid_boxes",
+    "check_stores_on_grid",
 ]

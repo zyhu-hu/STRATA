@@ -63,7 +63,7 @@ def test_the_rotation_is_proper_and_puts_the_center_there_with_north_up(
 KIRK = (19.1417, -45.0)
 
 
-def test_points_stored_in_a_file_are_moved_and_keep_units_and_dtype():
+def test_points_are_moved_and_keep_their_longitude_range():
     rng = np.random.default_rng(0)
     lat = np.degrees(np.arcsin(rng.uniform(-0.99, 0.99, 64)))
     lon = rng.uniform(0.5, 359.5, 64)
@@ -71,22 +71,12 @@ def test_points_stored_in_a_file_are_moved_and_keep_units_and_dtype():
     # through the store attributes, as a run reads the rotation
     rotation = GridRotation.from_attrs(GridRotation(center=KIRK, matrix=R).to_attrs())
     want = _xyz(lat, lon) @ R.T
-    got_lat, got_lon = rotation.apply_stored(
-        lat.astype(np.float32), lon.astype(np.float32), radians=False
-    )
-    assert got_lat.dtype == got_lon.dtype == np.float32
-    assert got_lon.min() >= 0.0  # the stored longitudes were not signed
-    np.testing.assert_allclose(  # float32 degrees: about 3e-5 deg at 360 E
-        _xyz(got_lat.astype(float), got_lon.astype(float)), want, atol=5e-6
-    )
-    signed = np.where(lon > 180.0, lon - 360.0, lon)  # the same points, from -180
-    rad_lat, rad_lon = rotation.apply_stored(
-        np.radians(lat), np.radians(signed), radians=True
-    )
-    assert rad_lon.min() < 0.0  # signed longitudes stay signed
-    np.testing.assert_allclose(
-        _xyz(np.degrees(rad_lat), np.degrees(rad_lon)), want, atol=1e-12
-    )
+    got_lat, got_lon = rotation.apply(lat, lon, signed_lon=False)
+    assert got_lon.min() >= 0.0
+    np.testing.assert_allclose(_xyz(got_lat, got_lon), want, atol=1e-12)
+    got_lat, got_lon = rotation.apply(lat, lon, signed_lon=True)
+    assert got_lon.min() < 0.0 and got_lon.max() <= 180.0
+    np.testing.assert_allclose(_xyz(got_lat, got_lon), want, atol=1e-12)
 
 
 def test_to_center_puts_the_window_face_center_on_the_center():

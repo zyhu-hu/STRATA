@@ -84,12 +84,16 @@ def _replay(
     **kwargs,
 ) -> Replay:
     lat, lon = (a.numpy() for a in cube_latlon(FACE, 0))
+
+    def tiles(faces: np.ndarray) -> np.ndarray:  # (6, n, n) -> (tiles, ts, ts)
+        return topology.faces_to_local_tiles(torch.from_numpy(faces)).numpy()
+
     return Replay(
         in_vars=IN_VARS,
         replay_vars=["U", "omega", "T_2m"],
-        lat_face=lat,
-        lon_face=lon,
-        area_face=cube_area(FACE),
+        lat_tiles=tiles(lat),
+        lon_tiles=tiles(lon),
+        area_tiles=tiles(cube_area(FACE)),
         topology=topology,
         ell_half=ELL_HALF,
         window_steps=window_steps,

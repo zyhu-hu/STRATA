@@ -13,7 +13,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""SCREAM ne1024pg2 states at ``--init`` + each lead, one store per lead.
+"""One-frame SCREAM ne1024pg2 stores for ``run_screamcast_nudged.py``, and the grid file
+of a regional window.
+
+``build_stores.py stores`` writes the state at ``--init`` + each lead, one store per
+lead; ``build_stores.py grid`` writes the grid file of a window (below).
 
 The state at the valid time ``init + lead`` comes from ``--source``:
 
@@ -32,30 +36,39 @@ is the valid time. The lead-0 store is an initial condition
 (``--ic-store``); the stores of all leads are the drivers of a regional window
 or of a replay (``--driver-stores``, see ``docs/window.md`` and
 ``docs/replay.md``). All four sources are on the 0.25 deg 721x1440 grid, north to south
-from Greenwich::
+from Greenwich. With ``--map`` the stores are on the native grid, for a global run::
 
-    python scripts/ace/build_stores.py \\
+    python scripts/ace/build_stores.py stores \\
         --init 2025-08-15T12 --leads 0 6 12 18 24 --tag-prefix erin \\
         --out-dir DIR --map MAP --phis PHIS --latlon LATLON \\
         --scream-ref DIR --vert L128
 
-With ``--center=LAT,LON`` in place of ``--map`` the stores are on the rotated grid of a
-regional window (``screamcast.window.GridRotation``): the native grid turned so that the center of
-its face 3 lies on (LAT, LON), north still north there. ``lat``/``lon`` are the true
-positions of the rotated points (``--latlon`` rotated), the fields are interpolated
-bilinearly from the 0.25 deg grid (no map file), ``phis``, ``sgh30`` and ``landfrac`` are
-the native arrays at the nearest native point, and ``coszr`` is computed at the true
-positions. The store attributes ``rotation_center`` and ``rotation_matrix`` record the
-rotation; ``run_screamcast_nudged.py --window-tiles`` reads it from the stores::
+With ``--grid GRID`` they are the stores of a regional window: they hold only the
+points of the grid file (the window and its boundary tiles), row-major, and nothing
+is computed anywhere else. The fields are interpolated bilinearly from the 0.25 deg
+grid to those points (no map file); ``lat``, ``lon``, ``phis``, ``sgh30`` and
+``landfrac`` are the grid file's, and ``coszr`` is computed at its positions. The
+stores repeat the grid file's attributes (``window_tiles``, ``tile_size``,
+``rotation_center``, ``rotation_matrix``), by which ``run_screamcast_nudged.py
+--window-grid`` checks that they are on its grid::
 
-    python scripts/ace/build_stores.py \\
+    python scripts/ace/build_stores.py stores \\
         --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \\
-        --center=19.1417,-45.0 --out-dir DIR --phis PHIS \\
-        --latlon LATLON --scream-ref DIR --vert L128
+        --grid GRID --out-dir DIR --vert L128
 
-With ``--window-tiles N,M`` (and the runner's ``--tile-size``) the stores are
-window-only: NaN outside the window and its boundary tiles but in ``lat`` and ``lon``,
-the box in the attribute ``valid_box`` (``docs/window.md``).
+``build_stores.py grid`` writes that grid file. A window is ``N x M`` tiles of
+``--tile-size`` pixels around the center of face 3 of the cubed sphere, turned so that
+this center lies on ``--center=LAT,LON`` with north still north there
+(``screamcast.window.GridRotation``). The grid file holds, on the window and its
+one-tile frame of boundary tiles and nowhere else, ``lat`` and ``lon`` (the true
+positions of the rotated points, degrees), ``phis``, ``sgh30`` and ``landfrac`` (the
+native SCREAM arrays at the nearest native point) and ``area`` (the native cell areas:
+a rotation keeps them), each ``(rows, cols)``. It depends on the region only, not on a
+date: build it once, then build the stores of any date on it (``docs/window.md``)::
+
+    python scripts/ace/build_stores.py grid \\
+        --center=19.1417,-45.0 --window-tiles 4,4 --tile-size 128 \\
+        --latlon LATLON --phis PHIS --scream-ref DIR --scrip SCRIP --out GRID
 
 The computation is in ``screamcast/initial_conditions/``, which works on arrays in
 memory; this script reads the inputs, downloads the states and writes the stores, each
@@ -89,6 +102,7 @@ import zarr
 from numcodecs import Zstd
 from zarr.codecs import BytesCodec, Endian, ZstdCodec
 
+from screamcast.drivers import load_window_grid
 from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
     ATM_FIELDS,
@@ -123,10 +137,10 @@ from screamcast.initial_conditions.layout import (
 from screamcast.initial_conditions.target_grid import (
     TargetGrid,
     compute_coszr,
-    rotated_grid,
-    valid_columns,
+    window_grid,
+    window_target,
 )
-from screamcast.window import centered_outer_box
+from screamcast.window import WindowGrid
 
 NLAT, NLON = 721, 1440  # the 0.25 deg grid of every source
 FACE_SIZE = 2048  # pixels per side of an ne1024pg2 face
@@ -162,7 +176,7 @@ def parse_center(text: str) -> tuple[float, float]:
 
 
 def parse_window_tiles(text: str) -> tuple[int, int]:
-    """``"N,M"`` -> ``(N, M)``, as ``run_screamcast_nudged.py --window-tiles``."""
+    """``"N,M"`` -> ``(N, M)``: N rows (south to north) by M columns."""
     parts = text.split(",")
     if len(parts) != 2:
         raise ValueError(f"--window-tiles needs N,M, got {text!r}")
@@ -171,7 +185,37 @@ def parse_window_tiles(text: str) -> tuple[int, int]:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    p = commands.add_parser("grid", help="the grid file of a regional window")
+    p.add_argument(
+        "--center",
+        required=True,
+        metavar="LAT,LON",
+        help="where the center of face 3 is turned to (degrees); a negative LAT needs "
+        "the '=' form: --center=-20,150",
+    )
+    p.add_argument(
+        "--window-tiles",
+        required=True,
+        metavar="N,M",
+        help="the window: N rows by M columns of tiles (1 <= N, M <= tiles per face "
+        "side - 2)",
+    )
+    p.add_argument("--tile-size", type=int, default=512, help="as the runner's")
+    p.add_argument("--latlon", required=True, help="NetCDF with lat/lon on ncol")
+    p.add_argument("--phis", required=True, help="SCREAM phis Zarr array")
+    p.add_argument(
+        "--scream-ref", required=True, help="dir with sgh30.zarr and landfrac.zarr"
+    )
+    p.add_argument(
+        "--scrip", required=True, help="ne1024pg2 SCRIP file (for its grid_area)"
+    )
+    p.add_argument("--out", required=True, help="the grid file to write (a Zarr store)")
+    p.add_argument("--device", default="cuda", help="cuda, or cpu (slower)")
+
+    p = commands.add_parser("stores", help="one store per lead of --init")
     p.add_argument(
         "--source",
         choices=SOURCES,
@@ -185,22 +229,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out-dir", required=True)
     grid = p.add_mutually_exclusive_group(required=True)
     grid.add_argument(
-        "--map", help="ERA5 721x1440 -> ne1024pg2 map (stores on the native grid)"
+        "--map",
+        help="ERA5 721x1440 -> ne1024pg2 map: stores on the native grid (needs --phis, "
+        "--latlon and --scream-ref)",
     )
     grid.add_argument(
-        "--center",
-        metavar="LAT,LON",
-        help="stores on the grid rotated to put face 3's center at LAT,LON (degrees), "
-        "interpolated bilinearly instead of with a map; a negative LAT needs the '=' "
-        "form: "
-        "--center=-20,150",
+        "--grid",
+        help="grid file of a regional window (build_stores.py grid): stores on its "
+        "points only, interpolated bilinearly instead of with a map",
     )
-    p.add_argument("--phis", required=True, help="SCREAM phis Zarr array (native)")
+    p.add_argument("--phis", help="SCREAM phis Zarr array (native; with --map)")
+    p.add_argument("--latlon", help="NetCDF with lat/lon on ncol (native; with --map)")
     p.add_argument(
-        "--latlon", required=True, help="NetCDF with lat/lon on ncol (native)"
-    )
-    p.add_argument(
-        "--scream-ref", required=True, help="dir with sgh30.zarr and landfrac.zarr"
+        "--scream-ref", help="dir with sgh30.zarr and landfrac.zarr (with --map)"
     )
     p.add_argument(
         "--vert",
@@ -210,50 +251,45 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--cache", help="earth2studio's cache directory (sets EARTH2STUDIO_CACHE)"
     )
-    p.add_argument(
-        "--window-tiles",
-        metavar="N,M",
-        help="window-only stores: keep only the columns that run_screamcast_nudged.py "
-        "--window-tiles N,M reads (the window and its boundary tiles), NaN elsewhere "
-        "but in lat and lon; attribute valid_box",
-    )
-    p.add_argument("--tile-size", type=int, default=512, help="as the runner's")
     p.add_argument("--device", default="cuda", help="cuda, or cpu (slower)")
     p.add_argument("--fetch-workers", type=int, default=8)
     p.add_argument("--write-workers", type=int, default=os.cpu_count())
     p.add_argument("--rows-per-chunk", type=int, default=8 * 1024 * 1024)
-    args = p.parse_args()
+
+    args = parser.parse_args()
+    if args.command == "grid":
+        try:
+            lat0, _ = parse_center(args.center)
+            parse_window_tiles(args.window_tiles)
+        except ValueError as e:
+            parser.error(str(e))
+        if abs(lat0) > 90.0:
+            parser.error(f"--center latitude {lat0} is outside [-90, 90]")
+        if args.tile_size < 1 or FACE_SIZE % args.tile_size:
+            parser.error(
+                f"--tile-size {args.tile_size} does not divide a face of {FACE_SIZE}"
+            )
+        return args
     if any(lead < 0 for lead in args.leads) or len(set(args.leads)) != len(args.leads):
-        p.error("--leads must be distinct and non-negative")
+        parser.error("--leads must be distinct and non-negative")
     if args.source == "hres-forecast-wb2" and any(
         lead not in WB2_LEADS for lead in args.leads
     ):
-        p.error("WeatherBench2 has leads 0 to 240 h every 6 h")
-    if args.tile_size < 1 or FACE_SIZE % args.tile_size:
-        p.error(f"--tile-size {args.tile_size} does not divide a face of {FACE_SIZE}")
-    if args.center is not None:
-        try:
-            lat0, _ = parse_center(args.center)
-        except ValueError as e:
-            p.error(f"--center: {e}")
-        if abs(lat0) > 90.0:
-            p.error(f"--center latitude {lat0} is outside [-90, 90]")
+        parser.error("WeatherBench2 has leads 0 to 240 h every 6 h")
+    if args.map is not None and None in (args.phis, args.latlon, args.scream_ref):
+        parser.error("--map needs --phis, --latlon and --scream-ref")
     return args
 
 
-def load_latlon(
-    path: str,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
-    """Return (lat, lon) as stored, (lat, lon) in degrees for coszr, and whether the
-    file stores them in radians."""
+def load_latlon(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return (lat, lon) as stored plus (lat, lon) in degrees for coszr."""
     with xr.open_dataset(path) as ds:
         lat = np.asarray(ds["lat"].values, dtype=np.float32)
         lon = np.asarray(ds["lon"].values, dtype=np.float32)
         units = str(ds["lat"].attrs.get("units", ""))
     lat_deg = lat.astype(np.float64)
     lon_deg = lon.astype(np.float64)
-    radians = units.lower().startswith("rad")
-    if radians:
+    if units.lower().startswith("rad"):
         lat_deg = np.degrees(lat_deg)
         lon_deg = np.degrees(lon_deg)
     elif not units.lower().startswith("deg"):
@@ -263,7 +299,7 @@ def load_latlon(
             f"{path}: lat is {lat_deg.min():.4g}..{lat_deg.max():.4g} deg after "
             f"reading units {units!r}; the units attribute does not match the values"
         )
-    return lat, lon, lat_deg, lon_deg, radians
+    return lat, lon, lat_deg, lon_deg
 
 
 def load_static_array(ref_dir: str, name: str) -> np.ndarray:
@@ -273,10 +309,10 @@ def load_static_array(ref_dir: str, name: str) -> np.ndarray:
 
 def load_statics(
     latlon: str, phis: str, scream_ref: str
-) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray, bool]:
-    """The native grid: phis, lat, lon, sgh30 and landfrac as stored, each (NCOL,);
-    lat and lon in degrees; and whether the file stores them in radians."""
-    lat, lon, lat_deg, lon_deg, radians = load_latlon(latlon)
+) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """The native grid: phis, lat, lon, sgh30 and landfrac as stored, each (NCOL,),
+    and lat and lon in degrees."""
+    lat, lon, lat_deg, lon_deg = load_latlon(latlon)
     statics = {
         "phis": np.asarray(zarr.open_array(phis, mode="r")[:], np.float32),
         "lat": lat,
@@ -287,7 +323,7 @@ def load_statics(
     for name, arr in statics.items():
         if arr.shape != (NCOL,):
             raise SystemExit(f"{name} shape {arr.shape}, expected {(NCOL,)}")
-    return statics, lat_deg, lon_deg, radians
+    return statics, lat_deg, lon_deg
 
 
 def load_map(path: str, device: torch.device) -> torch.Tensor:
@@ -531,9 +567,7 @@ def validate_zarr(path: str, timestamp: str) -> None:
         raise SystemExit(f"grid attr {root.attrs.get('grid')}")
     if str(root.attrs.get("initial_time")) != timestamp:
         raise SystemExit(f"initial_time {root.attrs.get('initial_time')}")
-    u = np.asarray(root["U"][0, 0])  # one chunk; a window-only store: its box
-    box = root.attrs.get("valid_box")
-    if not np.isfinite(u[:1024] if box is None else u[valid_columns(box)]).all():
+    if not np.isfinite(np.asarray(root["U"][0, 0, :1024])).all():
         raise SystemExit("U has non-finite values")
     log("Zarr checks passed")
 
@@ -612,8 +646,7 @@ class ChunkWriter:
 
         def read_back(name: str) -> None:
             got = check[name][(0, 0) if name in VARS_3D else ...]
-            got = np.asarray(got).ravel()  # NaN outside a window-only store's box
-            if not np.array_equal(got, self.first[name], equal_nan=True):
+            if not np.array_equal(np.asarray(got).ravel(), self.first[name]):
                 raise SystemExit(f"{name} chunk read back from {self.out_path} differs")
 
         list(self.pool.map(read_back, self.arrays))
@@ -636,19 +669,13 @@ def write_store(
     history: str,
     writers: ThreadPoolExecutor,
     device: torch.device,
-    valid_box: list[int] | None = None,
 ) -> None:
-    """Write ``state`` on ``grid`` as the one-frame store ``out`` at time ``valid``.
-    With ``valid_box`` (``[face, r0, r1, c0, c1]``, pixels of the face, half-open) a
-    window-only store: NaN outside the box but in ``lat`` and ``lon``, and the box in
-    the attribute ``valid_box``."""
-    writer = ChunkWriter(out, NCOL, valid, source, history, writers)
-    attrs, outside = dict(grid.attrs), None
-    if valid_box is not None:
-        attrs["valid_box"] = list(valid_box)
-        outside = torch.from_numpy(~valid_columns(valid_box)).to(device)
-    if attrs:  # consolidated by writer.close()
-        zarr.open_group(out, mode="r+").attrs.update(attrs)
+    """Write ``state`` on the columns of ``grid`` as the one-frame store ``out`` at time
+    ``valid``, with the attributes of ``grid``."""
+    ncol = grid.statics["phis"].size
+    writer = ChunkWriter(out, ncol, valid, source, history, writers)
+    if grid.attrs:  # consolidated by writer.close()
+        zarr.open_group(out, mode="r+").attrs.update(grid.attrs)
     static = {
         **grid.statics,
         "coszr": compute_coszr(valid, grid.lat_deg, grid.lon_deg),
@@ -659,16 +686,55 @@ def write_store(
         build_ic(state, grid.remap, phis_dst, vert, p0),
     )
     for name, j, data in fields:
-        if outside is not None and name not in ("lat", "lon"):
-            data = data.to(device).masked_fill(outside, torch.nan)
         writer.submit(name, j, data)
     if device.type == "cuda":
         torch.cuda.synchronize()
     writer.close()
 
 
-def main() -> None:
-    args = parse_args()
+def write_window_grid(path: str, grid: WindowGrid, history: str) -> None:
+    """Write ``grid`` as the grid file ``path`` (replaced if it exists)."""
+    if os.path.exists(path):
+        shutil.rmtree(path)
+    root = zarr.open_group(path, mode="w", zarr_format=3)
+    root.attrs.update(grid.to_attrs())
+    root.attrs["history"] = history
+    for name, field in grid.fields.items():
+        root.create_array(name, data=field)
+    zarr.consolidate_metadata(path)
+
+
+def build_grid(args: argparse.Namespace) -> None:
+    start = time.perf_counter()
+    statics, lat_deg, lon_deg = load_statics(args.latlon, args.phis, args.scream_ref)
+    with xr.open_dataset(args.scrip) as ds:
+        area = np.asarray(ds["grid_area"].values, dtype=np.float32)
+    if area.shape != (NCOL,):
+        raise SystemExit(f"{args.scrip}: grid_area has {area.size} cells, not {NCOL}")
+    n_rows, n_cols = parse_window_tiles(args.window_tiles)
+    try:
+        grid = window_grid(
+            parse_center(args.center),
+            n_rows,
+            n_cols,
+            args.tile_size,
+            statics,
+            lat_deg,
+            lon_deg,
+            area,
+            device=torch.device(args.device),
+        )
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    write_window_grid(args.out, grid, history_entry([sys.executable, *sys.argv]))
+    log(f"--center={args.center}: rotation matrix\n{grid.rotation.matrix}")
+    log(
+        f"wrote {args.out}: {grid.shape[0]} x {grid.shape[1]} points, "
+        f"{time.perf_counter() - start:.0f} s"
+    )
+
+
+def build_stores(args: argparse.Namespace) -> None:
     argv = [sys.executable, *sys.argv]
     init = np.datetime64(args.init, "h")
     try:  # before any download
@@ -683,20 +749,11 @@ def main() -> None:
     device = torch.device(args.device)
     start = time.perf_counter()
 
-    statics, lat_deg, lon_deg, radians = load_statics(
-        args.latlon, args.phis, args.scream_ref
-    )
-    valid_box = None
     try:
-        if args.window_tiles is not None:
-            n_rows, n_cols = parse_window_tiles(args.window_tiles)
-            valid_box = list(
-                centered_outer_box(
-                    n_rows, n_cols, tile_size=args.tile_size, face_size=FACE_SIZE
-                )
+        if args.grid is None:
+            statics, lat_deg, lon_deg = load_statics(
+                args.latlon, args.phis, args.scream_ref
             )
-            log(f"--window-tiles {args.window_tiles}: valid_box {valid_box}")
-        if args.center is None:
             map_matrix = load_map(args.map, device)
             if map_matrix.shape != (NCOL, NLAT * NLON):
                 raise ValueError(
@@ -707,19 +764,9 @@ def main() -> None:
             )
             grid = TargetGrid(statics, lat_deg, lon_deg, remap, {})
         else:
-            center = parse_center(args.center)
-            grid = rotated_grid(
-                center,
-                statics,
-                lat_deg,
-                lon_deg,
-                radians=radians,
-                nlat=NLAT,
-                nlon=NLON,
-                device=device,
-            )
-            matrix = np.asarray(grid.attrs["rotation_matrix"]).reshape(3, 3)
-            log(f"--center={center[0]},{center[1]}: rotation matrix\n{matrix}")
+            window = load_window_grid(args.grid)
+            grid = window_target(window, NLAT, NLON, device)
+            log(f"--grid {args.grid}: {window.shape[0]} x {window.shape[1]} points")
     except ValueError as e:
         raise SystemExit(str(e)) from None
     vert, p0 = load_vert(args.vert)
@@ -750,10 +797,17 @@ def main() -> None:
                 history=history_entry(argv),
                 writers=writers,
                 device=device,
-                valid_box=valid_box,
             )
             log(f"wrote {out} (+{lead} h, valid {valid})")
     log(f"done in {time.perf_counter() - start:.0f} s")
+
+
+def main() -> None:
+    args = parse_args()
+    if args.command == "grid":
+        build_grid(args)
+    else:
+        build_stores(args)
 
 
 if __name__ == "__main__":

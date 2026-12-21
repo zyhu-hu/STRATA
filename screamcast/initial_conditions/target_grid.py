@@ -12,15 +12,16 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The ne1024pg2 grid a one-frame store is built on, native or rotated
-(``scripts/ace/build_stores.py``).
+"""The points a one-frame store is built on: the native ne1024pg2 grid, or the grid of
+a window on the rotated cubed sphere (``scripts/ace/build_stores.py``).
 
-On the rotated grid the fields come from the regular 0.25 deg grid by earth2grid's
+On a window grid the fields come from the regular 0.25 deg grid by earth2grid's
 bilinear regridder (``bilinear_remap``) and the SCREAM statics by nearest neighbour
 (``nearest_values``)."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -30,16 +31,24 @@ from earth2grid import KNNS2Interpolator
 from earth2grid.latlon import equiangular_lat_lon_grid
 
 from screamcast.astronomy import calculate_cosine_zenith_direct
-from screamcast.cubesphere_transforms import faces_to_unstructured
-from screamcast.window import WINDOW_FACE, GridRotation
+from screamcast.window import (
+    GRID_FIELDS,
+    WINDOW_FACE,
+    GridRotation,
+    WindowGrid,
+    centered_outer_box,
+)
+
+NPG = 2  # points per side of an element (pg2)
+STORE_STATICS = ("phis", "lat", "lon", "sgh30", "landfrac")  # in a store's order
 
 
 @dataclass(frozen=True)
 class TargetGrid:
-    """``statics`` are phis, lat, lon, sgh30 and landfrac as stored, each (NCOL,);
-    ``lat_deg``/``lon_deg`` the true positions in degrees; ``remap`` what
-    ``fast_ic.build_ic`` takes; ``attrs`` the rotation attributes ({} on the native
-    grid)."""
+    """The columns of a store. ``statics`` are phis, lat, lon, sgh30 and landfrac as
+    stored, each (ncol,); ``lat_deg``/``lon_deg`` the true positions in degrees;
+    ``remap`` what ``fast_ic.build_ic`` takes; ``attrs`` the attributes of the window
+    grid ({} on the native grid)."""
 
     statics: dict[str, np.ndarray]
     lat_deg: np.ndarray
@@ -116,13 +125,18 @@ def nearest_values(
     }
 
 
-def valid_columns(box: list[int]) -> np.ndarray:
-    """``(NCOL,)`` bool, True on the columns of a store's ``valid_box`` attribute
-    (``[face, r0, r1, c0, c1]``, pixels of the face, half-open)."""
+def box_columns(box: tuple[int, int, int, int, int], face_size: int) -> np.ndarray:
+    """``(rows, cols)`` int64: the column of the flat cubed-sphere grid at each pixel of
+    ``box`` (``(face, r0, r1, c0, c1)``, pixels of a face of ``face_size`` pixels a
+    side, half-open). A face is stored element by element (row, then column), each
+    element as its 2 x 2 points."""
     face, r0, r1, c0, c1 = box
-    faces = torch.zeros(6, 2048, 2048, dtype=torch.bool)
-    faces[face, r0:r1, c0:c1] = True
-    return faces_to_unstructured(faces, ne=1024, npg=2).numpy()
+    ne = face_size // NPG
+    r = np.arange(r0, r1, dtype=np.int64)[:, None]
+    c = np.arange(c0, c1, dtype=np.int64)[None, :]
+    element = (r // NPG) * ne + c // NPG
+    point = (r % NPG) * NPG + c % NPG
+    return face * face_size**2 + element * NPG**2 + point
 
 
 def compute_coszr(
@@ -134,43 +148,65 @@ def compute_coszr(
     )
 
 
-def rotated_grid(
+def window_grid(
     center: tuple[float, float],
+    n_rows: int,
+    n_cols: int,
+    tile_size: int,
     statics: dict[str, np.ndarray],
     lat_deg: np.ndarray,
     lon_deg: np.ndarray,
+    area: np.ndarray,
     *,
-    radians: bool,
-    nlat: int,
-    nlon: int,
     device: torch.device,
-) -> TargetGrid:
-    """The grid rotated to put face 3's center on ``center`` (lat, lon in degrees).
+) -> WindowGrid:
+    """The grid of the ``n_rows x n_cols``-tile window whose face center is turned to
+    ``center`` (lat, lon in degrees).
 
-    ``statics`` are the native grid's phis, lat, lon, sgh30 and landfrac as stored
-    (lat and lon in radians if ``radians``), ``lat_deg``/``lon_deg`` its positions in
-    degrees. On the rotated grid the fields are interpolated bilinearly from the
-    ``nlat`` x ``nlon`` grid and phis, sgh30 and landfrac are those of the nearest
-    native point (``screamcast.window.GridRotation``)."""
+    ``statics`` (phis, sgh30, landfrac), ``lat_deg``/``lon_deg`` (degrees) and ``area``
+    (steradians) are the native grid, each (ncol,). Only the columns of the window and
+    its boundary tiles are computed: their positions are the native ones turned by the
+    rotation, their phis, sgh30 and landfrac those of the nearest native point, their
+    areas the native ones (a rotation keeps areas)."""
+    face_size = math.isqrt(lat_deg.size // 6)
+    if 6 * face_size**2 != lat_deg.size:
+        raise ValueError(f"{lat_deg.size} columns are not six square faces")
     rotation = GridRotation.to_center(lat_deg, lon_deg, center, WINDOW_FACE)
-    lat, lon = rotation.apply_stored(statics["lat"], statics["lon"], radians)
-    rotated_lat_deg, rotated_lon_deg = lat.astype(np.float64), lon.astype(np.float64)
-    if radians:
-        rotated_lat_deg = np.degrees(rotated_lat_deg)
-        rotated_lon_deg = np.degrees(rotated_lon_deg)
+    box = centered_outer_box(n_rows, n_cols, tile_size=tile_size, face_size=face_size)
+    columns = box_columns(box, face_size)
+    flat = columns.ravel()
+    lat, lon = rotation.apply(
+        lat_deg[flat], lon_deg[flat], signed_lon=bool(lon_deg.min() < 0)
+    )
+    lat, lon = lat.astype(np.float32), lon.astype(np.float32)
     nearest = nearest_values(
         lat_deg,
         lon_deg,
-        rotated_lat_deg,
-        rotated_lon_deg,
+        lat.astype(np.float64),
+        lon.astype(np.float64),
         {name: statics[name] for name in ("phis", "sgh30", "landfrac")},
         device,
     )
-    remap = bilinear_remap(rotated_lat_deg, rotated_lon_deg, nlat, nlon, device)
-    return TargetGrid(
-        {**statics, **nearest, "lat": lat, "lon": lon},
-        rotated_lat_deg,
-        rotated_lon_deg,
-        remap,
-        rotation.to_attrs(),
+    fields = {"lat": lat, "lon": lon, **nearest, "area": area[flat]}
+    return WindowGrid(
+        n_rows=n_rows,
+        n_cols=n_cols,
+        tile_size=tile_size,
+        rotation=rotation,
+        fields={
+            name: np.asarray(fields[name], np.float32).reshape(columns.shape)
+            for name in GRID_FIELDS
+        },
     )
+
+
+def window_target(
+    grid: WindowGrid, nlat: int, nlon: int, device: torch.device
+) -> TargetGrid:
+    """The columns of a store on ``grid``: its pixels, row-major, with the fields
+    interpolated bilinearly from the ``nlat`` x ``nlon`` grid."""
+    statics = {name: grid.fields[name].reshape(-1) for name in STORE_STATICS}
+    lat_deg = statics["lat"].astype(np.float64)
+    lon_deg = statics["lon"].astype(np.float64)
+    remap = bilinear_remap(lat_deg, lon_deg, nlat, nlon, device)
+    return TargetGrid(statics, lat_deg, lon_deg, remap, grid.to_attrs())
