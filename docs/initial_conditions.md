@@ -1,8 +1,8 @@
 # STRATA initial conditions from ERA5 and ECMWF HRES
 
-`screamcast/initial_conditions/` builds STRATA initial conditions on the SCREAM
+`scripts/ace/build_stores.py` builds STRATA initial conditions on the SCREAM
 **ne1024pg2** physics grid (`ncol = 25165824`) with the **E3SM L128** hybrid
-vertical grid, from ERA5 or the ECMWF HRES analysis. Each IC is a one-frame
+vertical grid, from ERA5 or ECMWF HRES. Each IC is a one-frame
 Zarr v3 store with flat `ncol` and 32 of the L128 levels (see
 [Output layouts](#output-layouts)). These are STRATA inputs on the grid STRATA
 is trained on, not initial conditions EAMxx can start from: EAMxx reads its ICs
@@ -10,21 +10,26 @@ on the np4 GLL grid.
 
 The computation is a torch port of the E3SM
 [HICCUP](https://github.com/E3SM-Project/HICCUP) steps (see
-[License](#license)). It builds an IC for any ERA5 hour in about 80 s on one
-GPU, and further ICs in the same run take about 25 s each. Its output matches
+[License](#license)). Its GPU steps for one IC take about 20 s (see
+[Timing](#timing)). Its output matches
 HICCUP's own bit for bit apart from last-bit differences in a few `qv` values
 (see [Validation against HICCUP](#validation-against-hiccup)).
 
-| Module | Role |
-|---|---|
-| `fast_ic.py` | The HICCUP steps on the GPU; ERA5 timestamp(s) to Zarr IC(s) (see [ERA5 initial conditions](#era5-initial-conditions)) |
-| `hres_ic.py` | The same steps on the ECMWF HRES analysis (see [HRES initial conditions](#hres-initial-conditions)) |
-| `build_map.py` | Builds (in parallel) or reuses the ERA5 721x1440 to ne1024pg2 `fv2fv_flx --lrg2sml` map |
-| `ic_store.py` | lat/lon and static inputs, `coszr`, creating and checking a one-frame store |
-| `layout.py` | Grid and level constants, Zarr variable lists, the store name |
+The computation is in `screamcast/initial_conditions/`, as functions of arrays and
+tensors in memory. Reading the inputs, downloading the states and writing the
+stores is in the two scripts.
 
-Run them with `python -m screamcast.initial_conditions.<name>` once the package
-is installed (see the README's Setup), or from the repository root.
+| File | Role |
+|---|---|
+| `scripts/ace/build_stores.py` | The command: reads the inputs and one state per lead from ERA5 or HRES, runs the steps on the GPU and writes one store per lead (see [ERA5 initial conditions](#era5-initial-conditions) and [HRES initial conditions](#hres-initial-conditions)) |
+| `scripts/ace/build_map.py` | Builds (in parallel) or reuses the ERA5 721x1440 to ne1024pg2 `fv2fv_flx --lrg2sml` map |
+| `screamcast/initial_conditions/fast_ic.py` | The HICCUP steps (`build_ic`) |
+| `screamcast/initial_conditions/hres_ic.py`, `hres_opendata.py` | HRES fields from WeatherBench2 and from ECMWF open data in the layout the steps take, with the surface geopotential |
+| `screamcast/initial_conditions/target_grid.py` | The native or rotated grid of a store, `coszr`, the columns of a window-only store |
+| `screamcast/initial_conditions/layout.py` | Grid and level constants, Zarr variable lists, the store name |
+
+Run the scripts from the repository root once the package is installed (see the
+README's Setup).
 
 ## Inputs
 
@@ -32,7 +37,7 @@ is installed (see the README's Setup), or from the repository root.
 |---|---|
 | ERA5 | ARCO `gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3`, read over HTTPS. **37 pressure levels** (1-1000 hPa), 0.25 deg 721x1440, north-to-south, starting at Greenwich. Time index is hours since 1900-01-01. |
 | SCREAM `phis`, `sgh30`, `landfrac` | The `phis`, `sgh30` and `landfrac` arrays of the [nvidia/STRATA-SCREAM-sdy1](https://huggingface.co/datasets/nvidia/STRATA-SCREAM-sdy1) dataset (about 60 MB together; see below). |
-| Map | `map_721x1440_to_ne1024pg2.nc` (3.2 GB), `ncremap -a fv2fv_flx --lrg2sml` from the ERA5 grid to ne1024pg2, with a `.command.txt` sidecar next to it. Build it once with `build_map.py`, about 30 min on 72 cores (see [Map](#map)). `fast_ic` and `hres_ic` only read it. |
+| Map | `map_721x1440_to_ne1024pg2.nc` (3.2 GB), `ncremap -a fv2fv_flx --lrg2sml` from the ERA5 grid to ne1024pg2, with a `.command.txt` sidecar next to it. Build it once with `build_map.py`, about 30 min on 72 cores (see [Map](#map)). `build_stores.py` only reads it (`--map`); stores on a rotated grid (`--center`) do not use it. |
 | ne1024pg2 SCRIP | `ne1024pg2_scrip.nc`, the destination grid for the map (`grid_size = 25165824`) |
 | lat/lon | `latlon_ne1024pg2.nc`, NetCDF with `lat`/`lon` on `ncol`. They are written to the Zarr as stored, and `coszr` is computed from them in degrees (converted first when the `lat` units start with `rad`; the scripts stop if the result is not a latitude). `generate_all.sh` writes degrees. |
 | L128 coordinate | HICCUP `files_vert/vert_coord_E3SM_L128.nc` (8 KB; see below) |
@@ -71,7 +76,7 @@ file with HICCUP's `ncremap -G` grid description if `--src-scrip` does not
 exist:
 
 ```bash
-python -m screamcast.initial_conditions.build_map \
+python scripts/ace/build_map.py \
   --dst-scrip "$AUX_DATA_ROOT/ne1024pg2_scrip.nc" \
   --src-scrip "$WORK/grid/scrip_ERA5_721x1440.nc" \
   --map "$WORK/map/map_721x1440_to_ne1024pg2.nc"
@@ -108,10 +113,10 @@ An existing map is reused when its `.command.txt` sidecar is next to it
 
 ## ERA5 initial conditions
 
-`fast_ic.py` takes one or more UTC timestamps, reads those hours from the ARCO
-ERA5 store and writes one Zarr IC per timestamp to
-`<out-dir>/scream_hiccup_ne1024pg2_<tag>.zarr`. The tag defaults to
-`YYYYMMDDHH`. It needs a CUDA GPU with about 50 GB of memory and the STRATA
+`build_stores.py --source era5` reads the hours `--init` + each of `--leads`
+from the ARCO ERA5 store and writes one Zarr IC per lead to
+`<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr` (`LLL` is the lead
+in hours). It needs a CUDA GPU with about 50 GB of memory and the STRATA
 Docker image (torch, zarr 3, netCDF4 and gcsfs). It does not need NCO,
 TempestRemap or HICCUP; it reads the map, static arrays and L128 coordinate
 file from [Inputs](#inputs).
@@ -120,8 +125,8 @@ file from [Inputs](#inputs).
 docker run --rm --gpus all --ipc=host --user "$(id -u):$(id -g)" \
   -v "$PWD:$PWD" -v "$WORK:$WORK" -w "$PWD" -e PYTHONPATH="$PWD" \
   strata \
-  python -m screamcast.initial_conditions.fast_ic \
-    --timestamp 2017-09-14T00 2017-09-18T12 \
+  python scripts/ace/build_stores.py --source era5 \
+    --init 2017-09-14T00 --leads 0 108 --tag-prefix maria \
     --out-dir "$WORK/ics" \
     --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" \
     --phis "$WORK/scream_phis.zarr" \
@@ -168,19 +173,19 @@ float32/float64 types and operation order that HICCUP gets from numpy 2:
    Rd = 287.05, cp = 1004 and g = 9.80616. On the 46 pure pressure levels
    (above 146 hPa) the pressure is the same in every column, so those float64
    logs and powers are evaluated once. `T_2m` gets only the horizontal remap.
-4. Each output level goes to a pool of writer threads as soon as it is final.
+4. `build_ic` yields each output level as soon as it is final, and
+   `build_stores.py` hands it to a pool of writer threads.
    They zstd-encode the chunk with the codec from the store's own metadata and
    write it to the key its chunk key encoding gives. zarr's own writer encodes
    these 100 MB chunks one at a time, which takes minutes. Each store is
    consolidated, and one chunk per array is read back through zarr.
 
-In a batch, the map, statics and imports are loaded once, the next hour is
-downloaded while the current one is computed, and each store finishes writing
-while the next IC runs on the GPU.
+With several leads, the map, statics and imports are loaded once and the stores
+are built one after the other.
 
 ### Validation against HICCUP
 
-`fast_ic.py` rebuilt ten tropical-cyclone ICs from ARCO (Maria 2017-09-14T00
+These steps rebuilt ten tropical-cyclone ICs from ARCO (Maria 2017-09-14T00
 and 09-18T12, Michael 2018-10-06T00 and 10-09T12, Dorian 2019-08-26T00 and
 09-01T00, Ian 2022-09-22T00 and 09-26T12, Otis 2023-10-21T00 and 10-24T06).
 Each was compared value by value with an IC built by running HICCUP itself
@@ -198,7 +203,11 @@ file and SCREAM `phis`). Across the ten:
 
 ### Timing
 
-On one NVIDIA GB300 (72 Grace cores), starting from ARCO:
+On one NVIDIA GB300 (72 Grace cores), starting from ARCO. These were measured with
+an earlier command line of these steps, which downloaded the next hour and
+finished writing a store while the GPU worked on another; `build_stores.py`
+does one store after the other, so only the GPU steps below carry over to
+it; its wall time has not been measured on this machine:
 
 | Step | One IC (2021-07-15T12) | Ten TC ICs in one run |
 |---|---|---|
@@ -215,7 +224,8 @@ of zstd at the stores' compression level.
 
 ## HRES initial conditions
 
-`hres_ic.py` runs the same `fast_ic.build_ic` HICCUP steps on the ECMWF HRES
+`build_stores.py --source hres-analysis` runs the same `fast_ic.build_ic` HICCUP
+steps on the ECMWF HRES
 0-h analysis from WeatherBench2 `hres_t0` (2016-2022, every 6 h, 0.25 deg, 13
 levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
 `--device cpu` in about 5 min on 64 cores.
@@ -240,33 +250,32 @@ levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
 - **Coverage.** HRES for 2023 and later is not in WeatherBench2's `hres_t0`. Its
   `hres` store holds the forecasts themselves (00 and 12 UTC, 2016-01-01 to
   2023-01-10 12 UTC, 6-hourly to +240 h, same grid and levels, with surface
-  pressure); `scripts/ace/build_stores.py --source hres-forecast-wb2` builds one
+  pressure); `--source hres-forecast-wb2` builds one
   store per lead from it. From the 2024-03-05 12 UTC forecast on, ECMWF's open data
   holds the 00 and 12 UTC HRES forecasts at 0.25 deg with omega on the same 13
   levels; `build_stores.py` (default `--source`, via earth2studio) builds one store
   per lead from it, and lead 0 is the analysis (see [window.md](window.md#driver-stores)).
   With `--center=LAT,LON` in place of `--map` it builds any source's stores on the
   rotated grid of a regional window (bilinear from the 0.25 deg grid, statics from the
-  nearest native point; see [window.md](window.md#the-rotated-grid)); `fast_ic` and
-  `hres_ic` build native-grid stores only.
+  nearest native point; see [window.md](window.md#the-rotated-grid)).
   Earlier open data (0.4 deg in 2023, then 0.25 deg files without four of the levels
   and omega until 2024-03-05 00 UTC) is refused.
 - **Licence.** The HRES data, from WeatherBench2 and from open data, are ECMWF's
   under CC BY 4.0; credit ECMWF in work that uses them, with the wording the
   [README](../README.md#license) gives.
 
-Run it in the STRATA Docker image as for `fast_ic` (it imports torch):
+Run it in the STRATA Docker image as for ERA5:
 
 ```bash
-python -m screamcast.initial_conditions.hres_ic \
-  --device cpu --timestamp 2022-09-26T12:00:00 \
-  --tag 2022092612_ian_post_hres --out-dir "$WORK/ics" \
+python scripts/ace/build_stores.py --source hres-analysis \
+  --device cpu --init 2022-09-26T12 --leads 0 \
+  --tag-prefix 2022092612_ian_post_hres --out-dir "$WORK/ics" \
   --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
   --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static" \
   --vert "$WORK/vert_coord_E3SM_L128.nc" --write-workers 32
 ```
 
-The output is `scream_hiccup_ne1024pg2_<tag>.zarr` with the same layout as the
+The output is `scream_hiccup_ne1024pg2_<tag-prefix>_f000.zarr` with the same layout as the
 ERA5 IC. `ps`, `T_2m` and every 3D level are HRES; the statics and `coszr`
 come from the same inputs as the ERA5 path.
 
@@ -281,7 +290,7 @@ level, against IBTrACS (1-min 10-m wind):
 
 ## Environment
 
-`fast_ic` and `hres_ic` only need the STRATA Docker image. `build_map` needs a
+`build_stores.py` only needs the STRATA Docker image. `build_map.py` needs a
 conda environment with conda-forge `nco` (provides `ncremap`; the PyPI `nco`
 wrapper does not work) and `tempest-remap`, plus `numpy` and `netcdf4`. The
 validation ICs were built in an environment with nco 5.4.1 and tempest-remap

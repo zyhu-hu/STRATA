@@ -264,14 +264,14 @@ The initial condition follows the E3SM [HICCUP](https://github.com/E3SM-Project/
 steps (conservative remap, surface pressure adjusted to the SCREAM topography, vertical
 remap to L128); `screamcast/initial_conditions/fast_ic.py` is a torch port of them
 (HICCUP is BSD-3-licensed; its notice is kept in the file) that matched HICCUP bit for
-bit on ten cases apart from last-bit differences, and builds one store (about 9 GB) in
-about 80 s on one GPU. It needs, once:
+bit on ten cases apart from last-bit differences; its GPU steps for one store (about
+9 GB) take about 20 s. It needs, once:
 
 - the SCREAM `phis`, `sgh30` and `landfrac` arrays from `nvidia/STRATA-SCREAM-sdy1`
   (about 60 MB);
 - the L128 coordinate file from HICCUP (8 KB);
-- the ERA5 to ne1024pg2 remap map (3.2 GB): `build_map.py` builds it in about 30 min on
-  72 cores and needs conda-forge `nco` and `tempest-remap`.
+- the ERA5 to ne1024pg2 remap map (3.2 GB): `scripts/ace/build_map.py` builds it in
+  about 30 min on 72 cores and needs conda-forge `nco` and `tempest-remap`.
 
 [`docs/initial_conditions.md`](docs/initial_conditions.md#inputs) has the commands.
 
@@ -280,8 +280,7 @@ about 80 s on one GPU. It needs, once:
 Each store holds one time; its `initial_time` attribute is the valid time. The initial
 condition is one store (`--ic-store`), the driver one store per driver time
 (`--driver-stores`, every 6 h to the end of the run). `scripts/ace/build_stores.py`
-builds one store per lead; `fast_ic` and `hres_ic` build one native-grid initial
-condition ([`docs/initial_conditions.md`](docs/initial_conditions.md)).
+builds one store per lead ([`docs/initial_conditions.md`](docs/initial_conditions.md)).
 
 | `--source` | Dates | Lead-0 store (initial condition) | Later stores (drivers) |
 |---|---|---|---|

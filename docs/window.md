@@ -65,7 +65,7 @@ flat `ncol` order are unchanged); only its true position moves. In the stores:
 - `lat` and `lon` are the true positions of the rotated points;
 - the HRES fields are interpolated bilinearly in latitude and longitude from the
   regular 0.25 deg grid (earth2grid's regridder, no remap file), then go through the
-  same steps as `fast_ic` and `hres_ic` (`fast_ic.build_ic`);
+  same steps as on the native grid (`fast_ic.build_ic`);
 - `phis`, `sgh30` and `landfrac` are the native SCREAM arrays at the nearest native
   point. The model regrids its own static fields the same way, in float32 where the
   builder uses float64, so the two can pick neighbouring native points at a few
@@ -79,7 +79,7 @@ The runner reads the rotation from `--ic-store` and rotates the padded grid of
 `coszr`, the replay's analysis and the output. Every
 `--driver-stores` store must carry the same rotation, or the run stops at start-up. A
 rotated store needs `--window-tiles`: a global run reads the native grid. Native stores
-(built with `--map`, and every store of `fast_ic` and `hres_ic`) are the identity
+(built with `--map`) are the identity
 rotation: their window sits at the center of the native face 3, 0 N 90 W.
 
 The output store keeps the global layout of the rotated grid: cells outside the window
@@ -156,8 +156,8 @@ before it loads anything, and stops with the store, its box and the box the run 
 when a store falls short; rebuild it with a larger `--window-tiles` or without it. A
 global run refuses every window-only store.
 
-`fast_ic` (ERA5) and `hres_ic` (HRES analyses) build native-grid stores only; for a
-window use `build_stores.py --source era5` or `--source hres-analysis`.
+ERA5 and the HRES analyses can drive a window too: `build_stores.py --source era5` or
+`--source hres-analysis`.
 
 ## Resources
 
@@ -220,4 +220,3 @@ several times the per-step times above.
 - The boundary tiles hold the initial state plus the driver's smoothed change, with no
   bound on the result: a positive field such as `qv` can become slightly negative
   there where the driver dries strongly.
-- `fast_ic` and `hres_ic` build native-grid stores only.
