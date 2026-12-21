@@ -26,9 +26,9 @@ The state at the valid time ``init + lead`` comes from ``--source``:
   (every 6 h, 2016-2022);
 - ``era5``: ERA5 at the valid time from ARCO ERA5 (any hour it holds; ``fast_ic``).
 
-Each state goes through the steps of ``fast_ic`` and ``hres_ic``
-(``fast_ic.build_ic``) into ``<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr``,
-whose ``initial_time`` is the valid time. The lead-0 store is an initial condition
+Each state goes through the HICCUP steps of ``fast_ic.build_ic`` into
+``<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr``, whose ``initial_time``
+is the valid time. The lead-0 store is an initial condition
 (``--ic-store``); the stores of all leads are the drivers of a regional window
 or of a replay (``--driver-stores``, see ``docs/window.md`` and
 ``docs/replay.md``). All four sources are on the 0.25 deg 721x1440 grid, north to south
@@ -57,6 +57,11 @@ With ``--window-tiles N,M`` (and the runner's ``--tile-size``) the stores are
 window-only: NaN outside the window and its boundary tiles but in ``lat`` and ``lon``,
 the box in the attribute ``valid_box`` (``docs/window.md``).
 
+The computation is in ``screamcast/initial_conditions/``, which works on arrays in
+memory; this script reads the inputs, downloads the states and writes the stores, each
+level on a pool of writer threads as soon as ``build_ic`` yields it. It needs one GPU
+with about 50 GB of memory, or ``--device cpu``.
+
 ``--cache DIR`` sets ``EARTH2STUDIO_CACHE``, where earth2studio keeps the open-data
 files (by default under the home directory). The HRES data are ECMWF's and ERA5 is
 Copernicus's, under CC BY 4.0: credit them when you use them, as the README's License
@@ -66,43 +71,85 @@ section says.
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
+import shutil
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
+from itertools import chain
 
+import netCDF4
 import numpy as np
 import torch
+import xarray as xr
+import zarr
+from numcodecs import Zstd
+from zarr.codecs import BytesCodec, Endian, ZstdCodec
 
 from screamcast.history import history_entry
 from screamcast.initial_conditions.fast_ic import (
-    ARCO_ERA5,
+    ATM_FIELDS,
+    SFC_FIELDS,
     PressureLevelState,
-    fetch_era5_arco,
-    load_vert,
-    log,
-    lower_priority,
+    build_ic,
+    csr_map,
+    remap_horizontal,
 )
 from screamcast.initial_conditions.hres_ic import (
-    WB2_HRES_FORECAST,
-    WB2_HRES_T0,
+    WB2_2D,
+    WB2_3D,
     WB2_LEADS,
     check_wb2_init,
-    fetch_hres_forecast,
-    fetch_hres_t0,
+    wb2_state,
 )
-from screamcast.initial_conditions.hres_opendata import check_init, fetch_ifs_forecast
-from screamcast.initial_conditions.layout import zarr_name
+from screamcast.initial_conditions.hres_opendata import (
+    check_init,
+    ifs_state,
+    ifs_variables,
+)
+from screamcast.initial_conditions.layout import (
+    GRID,
+    NCOL,
+    NLEV,
+    NLEV_SUBSET,
+    VARS_1D,
+    VARS_2D,
+    VARS_3D,
+    zarr_name,
+)
 from screamcast.initial_conditions.target_grid import (
-    native_grid,
+    TargetGrid,
+    compute_coszr,
     rotated_grid,
-    write_store,
+    valid_columns,
 )
 from screamcast.window import centered_outer_box
 
 NLAT, NLON = 721, 1440  # the 0.25 deg grid of every source
 FACE_SIZE = 2048  # pixels per side of an ne1024pg2 face
 SOURCES = ("hres-forecast", "hres-forecast-wb2", "hres-analysis", "era5")
+ARCO_ERA5 = (
+    "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/"
+    "full_37-1h-0p25deg-chunk-1.zarr-v3"
+)
+WB2_HRES_T0 = (
+    "https://storage.googleapis.com/weatherbench2/datasets/hres_t0/"
+    "2016-2022-6h-1440x721.zarr"
+)
+WB2_HRES_FORECAST = (
+    "https://storage.googleapis.com/weatherbench2/datasets/hres/"
+    "2016-2022-0012-1440x721.zarr"
+)
+WB2_EPOCH = "hours since 2016-01-01"
+RETRY_AFTER_S = 2  # wait before a request the bucket refused is sent again
+FETCH_TIMEOUT_S = 3600  # earth2studio's limit for one lead
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
 
 
 def parse_center(text: str) -> tuple[float, float]:
@@ -194,6 +241,242 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def load_latlon(
+    path: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Return (lat, lon) as stored, (lat, lon) in degrees for coszr, and whether the
+    file stores them in radians."""
+    with xr.open_dataset(path) as ds:
+        lat = np.asarray(ds["lat"].values, dtype=np.float32)
+        lon = np.asarray(ds["lon"].values, dtype=np.float32)
+        units = str(ds["lat"].attrs.get("units", ""))
+    lat_deg = lat.astype(np.float64)
+    lon_deg = lon.astype(np.float64)
+    radians = units.lower().startswith("rad")
+    if radians:
+        lat_deg = np.degrees(lat_deg)
+        lon_deg = np.degrees(lon_deg)
+    elif not units.lower().startswith("deg"):
+        raise SystemExit(f"{path}: lat units {units!r} are neither degrees nor radians")
+    if np.abs(lat_deg).max() > 90.0:
+        raise SystemExit(
+            f"{path}: lat is {lat_deg.min():.4g}..{lat_deg.max():.4g} deg after "
+            f"reading units {units!r}; the units attribute does not match the values"
+        )
+    return lat, lon, lat_deg, lon_deg, radians
+
+
+def load_static_array(ref_dir: str, name: str) -> np.ndarray:
+    path = os.path.join(ref_dir, name + ".zarr")
+    return np.asarray(zarr.open_array(path, mode="r")[:], dtype=np.float32).reshape(-1)
+
+
+def load_statics(
+    latlon: str, phis: str, scream_ref: str
+) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray, bool]:
+    """The native grid: phis, lat, lon, sgh30 and landfrac as stored, each (NCOL,);
+    lat and lon in degrees; and whether the file stores them in radians."""
+    lat, lon, lat_deg, lon_deg, radians = load_latlon(latlon)
+    statics = {
+        "phis": np.asarray(zarr.open_array(phis, mode="r")[:], np.float32),
+        "lat": lat,
+        "lon": lon,
+        "sgh30": load_static_array(scream_ref, "sgh30"),
+        "landfrac": load_static_array(scream_ref, "landfrac"),
+    }
+    for name, arr in statics.items():
+        if arr.shape != (NCOL,):
+            raise SystemExit(f"{name} shape {arr.shape}, expected {(NCOL,)}")
+    return statics, lat_deg, lon_deg, radians
+
+
+def load_map(path: str, device: torch.device) -> torch.Tensor:
+    """Read an ncremap map file as a (n_b, n_a) float64 CSR matrix on device."""
+    with netCDF4.Dataset(path) as ds:
+        weights = np.asarray(ds.variables["S"][:], dtype=np.float64)
+        row = np.asarray(ds.variables["row"][:], dtype=np.int64) - 1
+        col = np.asarray(ds.variables["col"][:], dtype=np.int64) - 1
+        shape = (ds.dimensions["n_b"].size, ds.dimensions["n_a"].size)
+    return csr_map(row, col, weights, shape, device)
+
+
+def load_vert(path: str) -> tuple[dict[str, np.ndarray], float]:
+    """Read float64 hybrid coefficients (hyam, hybm, hyai, hybi) and P0."""
+    with netCDF4.Dataset(path) as ds:
+        vert = {
+            name: np.asarray(ds.variables[name][:], dtype=np.float64)
+            for name in ("hyam", "hybm", "hyai", "hybi")
+        }
+        p0 = float(ds.variables["P0"][:]) if "P0" in ds.variables else 1.0e5
+    if vert["hyam"].size != NLEV:
+        raise SystemExit(f"{path} has {vert['hyam'].size} levels, expected {NLEV}")
+    return vert, p0
+
+
+def _check_grid(lat: np.ndarray, lon: np.ndarray, plev_hpa: np.ndarray) -> None:
+    if not lat[0] > lat[-1]:
+        raise SystemExit("ERA5 latitude is not north-to-south")
+    if abs(float(lon[0])) > 1e-4:
+        raise SystemExit(f"ERA5 longitude does not start at Greenwich, lon0={lon[0]}")
+    if not np.all(np.diff(plev_hpa) > 0):
+        raise SystemExit("ERA5 pressure levels must increase from top to bottom")
+
+
+def check_store_layout(
+    root: zarr.Group,
+    names_3d: list[str],
+    names_2d: list[str],
+    time_units: str,
+    url: str,
+    leading: tuple[str, ...] = ("time",),
+) -> None:
+    """Stop on a store whose time epoch or dimension order the readers do not assume.
+    ``leading`` are the dimensions before level / latitude (a forecast store's
+    ``("time", "prediction_timedelta")``)."""
+    units = str(root["time"].attrs.get("units", ""))
+    if not units.startswith(time_units):
+        raise SystemExit(f"{url}: time units are {units!r}, expected {time_units!r}")
+    expected = {
+        **{name: [*leading, "level", "latitude", "longitude"] for name in names_3d},
+        **{name: [*leading, "latitude", "longitude"] for name in names_2d},
+    }
+    for name, dims in expected.items():
+        got = list(root[name].attrs.get("_ARRAY_DIMENSIONS", []))
+        if got != dims:
+            raise SystemExit(f"{url}: {name} dimensions are {got}, expected {dims}")
+
+
+def fetch_era5_arco(timestamp: str, era5_zarr: str, workers: int) -> PressureLevelState:
+    """Read one hourly ERA5 time from the ARCO Zarr store with parallel requests."""
+    root = zarr.open_group(era5_zarr, mode="r")
+    hours = int(
+        (np.datetime64(timestamp, "h") - np.datetime64("1900-01-01T00", "h"))
+        / np.timedelta64(1, "h")
+    )
+    if np.datetime64(timestamp, "s") != np.datetime64(timestamp, "h"):
+        raise SystemExit(f"ERA5 is hourly; {timestamp} is not on the hour")
+    times = root["time"]
+    idx = hours - int(times[0])
+    if idx < 0 or idx >= times.shape[0] or int(times[idx]) != hours:
+        raise SystemExit(f"ERA5 time {timestamp} is not in {era5_zarr}")
+    lat = np.asarray(root["latitude"][:])
+    lon = np.asarray(root["longitude"][:])
+    plev_hpa = np.asarray(root["level"][:])
+    _check_grid(lat, lon, plev_hpa)
+
+    names = [*ATM_FIELDS.values(), *SFC_FIELDS.values()]
+    check_store_layout(
+        root,
+        list(ATM_FIELDS.values()),
+        list(SFC_FIELDS.values()),
+        "hours since 1900-01-01",
+        era5_zarr,
+    )
+    units = {name: str(root[name].attrs.get("units", "")) for name in names}
+    if "Pa" not in units["vertical_velocity"] or "hPa" in units["vertical_velocity"]:
+        raise SystemExit(f"vertical velocity units are {units['vertical_velocity']}")
+    if units["temperature"] != "K" or units["2m_temperature"] != "K":
+        raise SystemExit("ERA5 temperatures are not in K")
+    with ThreadPoolExecutor(workers) as pool:
+        data = dict(
+            zip(
+                names,
+                pool.map(lambda n: np.asarray(root[n][idx], dtype=np.float32), names),
+            )
+        )
+    return PressureLevelState(
+        atm={key: data[arco] for key, arco in ATM_FIELDS.items()},
+        sfc={key: data[arco] for key, arco in SFC_FIELDS.items()},
+        plev_pa=plev_hpa.astype(np.float64) * 100.0,
+    )
+
+
+def fetch_hres_t0(timestamp: str, url: str, workers: int) -> PressureLevelState:
+    """One HRES analysis time in fast_ic's ERA5 layout (north to south, increasing pressure)."""
+    root = zarr.open_group(url, mode="r", zarr_format=2)
+    if np.datetime64(timestamp, "s") != np.datetime64(timestamp, "h"):
+        raise SystemExit(f"HRES analysis time {timestamp} is not on the hour")
+    idx = _time_index(root, timestamp)
+    if idx is None:
+        raise SystemExit(f"HRES t0 has no {timestamp} in {url}")
+    return _read_wb2(root, (idx,), ("time",), url, workers)
+
+
+def fetch_hres_forecast(
+    init: str, lead: int, url: str, workers: int
+) -> PressureLevelState:
+    """The ``lead``-hour state of the HRES forecast from ``init`` in WeatherBench2's
+    ``hres`` store, as ``fetch_hres_t0`` gives an analysis."""
+    root = zarr.open_group(url, mode="r", zarr_format=2)
+    if np.datetime64(init, "s") != np.datetime64(init, "h"):
+        raise SystemExit(f"HRES init {init} is not on the hour")
+    idx = _time_index(root, init)
+    if idx is None:
+        raise SystemExit(f"HRES forecasts have no init {init} in {url}")
+    units = str(root["prediction_timedelta"].attrs.get("units", ""))
+    if units != "hours":
+        raise SystemExit(f"{url}: prediction_timedelta is in {units!r}, not hours")
+    k = np.flatnonzero(np.asarray(root["prediction_timedelta"][:]) == lead)
+    if k.size != 1:
+        raise SystemExit(f"HRES forecast {init} has no +{lead} h in {url}")
+    return _read_wb2(
+        root, (idx, int(k[0])), ("time", "prediction_timedelta"), url, workers
+    )
+
+
+def _time_index(root: zarr.Group, timestamp: str) -> int | None:
+    hours = int(
+        (np.datetime64(timestamp, "h") - np.datetime64("2016-01-01T00", "h"))
+        / np.timedelta64(1, "h")
+    )
+    idx = np.flatnonzero(np.asarray(root["time"][:]) == hours)
+    return int(idx[0]) if idx.size == 1 else None
+
+
+def _read_wb2(
+    root: zarr.Group, index: tuple, leading: tuple[str, ...], url: str, workers: int
+) -> PressureLevelState:
+    """``PressureLevelState`` of the WeatherBench2 fields at ``index`` along the
+    ``leading`` dimensions, read with parallel requests."""
+    lat = np.asarray(root["latitude"][:])
+    lon = np.asarray(root["longitude"][:])
+    plev_hpa = np.asarray(root["level"][:])
+    if not lat[0] < lat[-1]:
+        raise SystemExit("expected HRES latitude south-to-north")
+    _check_grid(lat[::-1], lon, plev_hpa)
+    check_store_layout(root, list(WB2_3D), list(WB2_2D), WB2_EPOCH, url, leading)
+    omega_units = str(root["vertical_velocity"].attrs.get("units", ""))
+    if "Pa" not in omega_units or "hPa" in omega_units:
+        raise SystemExit(f"HRES vertical velocity is in {omega_units!r}, not Pa s-1")
+    names = [*WB2_3D, *WB2_2D]
+    with ThreadPoolExecutor(workers) as pool:
+        data = dict(
+            zip(
+                names,
+                pool.map(lambda n: np.asarray(root[n][index], dtype=np.float32), names),
+            )
+        )
+    return wb2_state(data, plev_hpa)
+
+
+def fetch_ifs_forecast(init: np.datetime64, lead: int) -> PressureLevelState:
+    """The ``lead``-hour state of the HRES forecast from ``init`` in ECMWF open data,
+    which earth2studio's ``IFS_FX`` reads into its cache (it needs the
+    ``ecmwf-opendata`` package). ``IFS_FX`` sends the 80 requests of a lead at once
+    and the bucket answers many of them with 503 "Slow Down"."""
+    from earth2studio.data import IFS_FX  # loads CUDA libraries: import on use
+
+    start = np.datetime64(init, "s").astype(datetime.datetime)
+    source = IFS_FX(
+        source="aws", cache=True, verbose=False, async_timeout=FETCH_TIMEOUT_S
+    )
+    # ecmwf-opendata waits 120 s after a 503; with hundreds of them per forecast
+    # (measured 2026-12-17) that ran into earth2studio's 600 s timeout
+    source.client.retry_after = RETRY_AFTER_S
+    da = source(start, datetime.timedelta(hours=lead), ifs_variables())
+    return ifs_state(da.isel(time=0, lead_time=0))
+
+
 def fetch(
     source: str, init: np.datetime64, lead: int, valid: str, workers: int
 ) -> tuple[PressureLevelState, str]:
@@ -208,6 +491,180 @@ def fetch(
         state = fetch_hres_t0(valid, WB2_HRES_T0, workers)
         return state, f"ECMWF HRES analysis {WB2_HRES_T0}"
     return fetch_era5_arco(valid, ARCO_ERA5, workers), f"ERA5 {ARCO_ERA5}"
+
+
+def create_ic_store(
+    out_path: str, ncol: int, timestamp: str, ic_source: str, history: str
+) -> zarr.Group:
+    """Create an empty one-frame IC store with the SCREAM layout and root attrs."""
+    if os.path.exists(out_path):
+        shutil.rmtree(out_path)
+    root = zarr.open_group(out_path, mode="w", zarr_format=3)
+    root.attrs["grid"] = GRID
+    root.attrs["initial_time"] = timestamp
+    root.attrs["level_subset"] = "128[3::4]"
+    root.attrs["ic_source"] = ic_source
+    root.attrs["history"] = history
+    shapes = (
+        [(name, (1, NLEV_SUBSET, ncol), (1, 1, ncol)) for name in VARS_3D]
+        + [(name, (1, ncol), (1, ncol)) for name in VARS_2D]
+        + [(name, (ncol,), (ncol,)) for name in VARS_1D]
+    )
+    for name, shape, chunks in shapes:
+        root.create_array(
+            name, shape=shape, chunks=chunks, dtype="float32", fill_value=0.0
+        )
+    return root
+
+
+def validate_zarr(path: str, timestamp: str) -> None:
+    root = zarr.open_consolidated(path)
+    for name in (*VARS_3D, *VARS_2D, *VARS_1D):
+        if name not in root:
+            raise SystemExit(f"zarr missing {name}")
+    ncol = root["phis"].shape[0]
+    if tuple(root["U"].shape) != (1, NLEV_SUBSET, ncol):
+        raise SystemExit(f"U.shape {root['U'].shape}")
+    if tuple(root["T_2m"].shape) != (1, ncol):
+        raise SystemExit(f"T_2m.shape {root['T_2m'].shape}")
+    if root.attrs.get("grid") != GRID:
+        raise SystemExit(f"grid attr {root.attrs.get('grid')}")
+    if str(root.attrs.get("initial_time")) != timestamp:
+        raise SystemExit(f"initial_time {root.attrs.get('initial_time')}")
+    u = np.asarray(root["U"][0, 0])  # one chunk; a window-only store: its box
+    box = root.attrs.get("valid_box")
+    if not np.isfinite(u[:1024] if box is None else u[valid_columns(box)]).all():
+        raise SystemExit("U has non-finite values")
+    log("Zarr checks passed")
+
+
+def _chunk_codec(array: zarr.Array) -> Zstd:
+    codecs = array.metadata.codecs
+    if not (
+        len(codecs) == 2
+        and isinstance(codecs[0], BytesCodec)
+        and codecs[0].endian == Endian.little
+        and isinstance(codecs[1], ZstdCodec)
+    ):
+        raise SystemExit(f"{array.name} codecs {codecs} are not bytes(little)+zstd")
+    return Zstd(level=codecs[1].level, checksum=codecs[1].checksum)
+
+
+class ChunkWriter:
+    """Fill a store from ``create_ic_store`` one chunk at a time on a thread pool.
+
+    zarr encodes these ~100 MB chunks one at a time, which takes minutes. Here
+    each chunk is encoded with the codec from its array metadata (zstd releases
+    the GIL) and written to the key that metadata's chunk key encoding gives.
+    ``close`` consolidates the metadata and reads one chunk per array back
+    through zarr.
+    """
+
+    def __init__(
+        self,
+        out_path: str,
+        ncol: int,
+        timestamp: str,
+        ic_source: str,
+        history: str,
+        pool: ThreadPoolExecutor,
+    ):
+        if sys.byteorder != "little":
+            raise SystemExit(
+                "chunks are written in host byte order, which must be little"
+            )
+        self.out_path = out_path
+        self.timestamp = timestamp
+        self.pool = pool
+        root = create_ic_store(out_path, ncol, timestamp, ic_source, history)
+        self.arrays = {name: root[name] for name in root.array_keys()}
+        self.codecs = {name: _chunk_codec(a) for name, a in self.arrays.items()}
+        self.futures: list[Future] = []
+        self.first: dict[str, np.ndarray] = {}
+
+    def submit(self, name: str, j: int, data: torch.Tensor | np.ndarray) -> None:
+        self.futures.append(self.pool.submit(self._write, name, j, data))
+
+    def _write(self, name: str, j: int, data: torch.Tensor | np.ndarray) -> None:
+        if isinstance(data, torch.Tensor):
+            data = data.cpu().numpy()
+        data = np.ascontiguousarray(data, dtype=np.float32)
+        array = self.arrays[name]
+        coords = (0, j, 0) if name in VARS_3D else (0,) * array.ndim
+        key = array.metadata.chunk_key_encoding.encode_chunk_key(coords)
+        path = os.path.join(self.out_path, name, *key.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(self.codecs[name].encode(data))
+        if j == 0:
+            self.first[name] = data
+
+    def close(self) -> None:
+        for future in self.futures:
+            future.result()
+        # one chunk per output level for 3D arrays, one chunk for every other array
+        expected = len(self.arrays) + len(VARS_3D) * (NLEV_SUBSET - 1)
+        missing = set(self.arrays) - set(self.first)
+        if missing or len(self.futures) != expected:
+            raise SystemExit(f"incomplete store: {len(self.futures)} chunks, {missing}")
+        zarr.consolidate_metadata(self.out_path)
+        check = zarr.open_consolidated(self.out_path, mode="r")
+
+        def read_back(name: str) -> None:
+            got = check[name][(0, 0) if name in VARS_3D else ...]
+            got = np.asarray(got).ravel()  # NaN outside a window-only store's box
+            if not np.array_equal(got, self.first[name], equal_nan=True):
+                raise SystemExit(f"{name} chunk read back from {self.out_path} differs")
+
+        list(self.pool.map(read_back, self.arrays))
+        validate_zarr(self.out_path, self.timestamp)
+
+
+def lower_priority() -> None:
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+
+
+def write_store(
+    out: str,
+    state: PressureLevelState,
+    valid: str,
+    grid: TargetGrid,
+    vert: dict[str, np.ndarray],
+    p0: float,
+    *,
+    source: str,
+    history: str,
+    writers: ThreadPoolExecutor,
+    device: torch.device,
+    valid_box: list[int] | None = None,
+) -> None:
+    """Write ``state`` on ``grid`` as the one-frame store ``out`` at time ``valid``.
+    With ``valid_box`` (``[face, r0, r1, c0, c1]``, pixels of the face, half-open) a
+    window-only store: NaN outside the box but in ``lat`` and ``lon``, and the box in
+    the attribute ``valid_box``."""
+    writer = ChunkWriter(out, NCOL, valid, source, history, writers)
+    attrs, outside = dict(grid.attrs), None
+    if valid_box is not None:
+        attrs["valid_box"] = list(valid_box)
+        outside = torch.from_numpy(~valid_columns(valid_box)).to(device)
+    if attrs:  # consolidated by writer.close()
+        zarr.open_group(out, mode="r+").attrs.update(attrs)
+    static = {
+        **grid.statics,
+        "coszr": compute_coszr(valid, grid.lat_deg, grid.lon_deg),
+    }
+    phis_dst = torch.from_numpy(grid.statics["phis"]).to(device)
+    fields = chain(
+        ((name, 0, torch.from_numpy(arr)) for name, arr in static.items()),
+        build_ic(state, grid.remap, phis_dst, vert, p0),
+    )
+    for name, j, data in fields:
+        if outside is not None and name not in ("lat", "lon"):
+            data = data.to(device).masked_fill(outside, torch.nan)
+        writer.submit(name, j, data)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    writer.close()
 
 
 def main() -> None:
@@ -226,7 +683,9 @@ def main() -> None:
     device = torch.device(args.device)
     start = time.perf_counter()
 
-    files = {"latlon": args.latlon, "phis": args.phis, "scream_ref": args.scream_ref}
+    statics, lat_deg, lon_deg, radians = load_statics(
+        args.latlon, args.phis, args.scream_ref
+    )
     valid_box = None
     try:
         if args.window_tiles is not None:
@@ -238,16 +697,29 @@ def main() -> None:
             )
             log(f"--window-tiles {args.window_tiles}: valid_box {valid_box}")
         if args.center is None:
-            grid = native_grid(
-                args.map,
-                **files,
-                device=device,
-                n_src=NLAT * NLON,
-                rows_per_chunk=args.rows_per_chunk,
+            map_matrix = load_map(args.map, device)
+            if map_matrix.shape != (NCOL, NLAT * NLON):
+                raise ValueError(
+                    f"map shape {tuple(map_matrix.shape)} != the source grid"
+                )
+            remap = partial(
+                remap_horizontal, map_matrix, rows_per_chunk=args.rows_per_chunk
             )
+            grid = TargetGrid(statics, lat_deg, lon_deg, remap, {})
         else:
             center = parse_center(args.center)
-            grid = rotated_grid(center, **files, device=device, nlat=NLAT, nlon=NLON)
+            grid = rotated_grid(
+                center,
+                statics,
+                lat_deg,
+                lon_deg,
+                radians=radians,
+                nlat=NLAT,
+                nlon=NLON,
+                device=device,
+            )
+            matrix = np.asarray(grid.attrs["rotation_matrix"]).reshape(3, 3)
+            log(f"--center={center[0]},{center[1]}: rotation matrix\n{matrix}")
     except ValueError as e:
         raise SystemExit(str(e)) from None
     vert, p0 = load_vert(args.vert)

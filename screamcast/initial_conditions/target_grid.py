@@ -12,8 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The ne1024pg2 grid a one-frame store is built on, native or rotated, and the write
-of one store on it (``scripts/ace/build_stores.py``).
+"""The ne1024pg2 grid a one-frame store is built on, native or rotated
+(``scripts/ace/build_stores.py``).
 
 On the rotated grid the fields come from the regular 0.25 deg grid by earth2grid's
 bilinear regridder (``bilinear_remap``) and the SCREAM statics by nearest neighbour
@@ -22,33 +22,15 @@ bilinear regridder (``bilinear_remap``) and the SCREAM statics by nearest neighb
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import partial
-from itertools import chain
 
 import numpy as np
 import torch
-import xarray as xr
-import zarr
 from earth2grid import KNNS2Interpolator
 from earth2grid.latlon import equiangular_lat_lon_grid
 
-from screamcast.initial_conditions.fast_ic import (
-    ChunkWriter,
-    PressureLevelState,
-    build_ic,
-    load_map,
-    log,
-    remap_horizontal,
-)
-from screamcast.initial_conditions.ic_store import (
-    compute_coszr,
-    load_latlon,
-    load_static_array,
-    valid_columns,
-)
-from screamcast.initial_conditions.layout import NCOL
+from screamcast.astronomy import calculate_cosine_zenith_direct
+from screamcast.cubesphere_transforms import faces_to_unstructured
 from screamcast.window import WINDOW_FACE, GridRotation
 
 
@@ -134,131 +116,61 @@ def nearest_values(
     }
 
 
-def _native_statics(
-    latlon: str, phis: str, scream_ref: str
-) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
-    lat, lon, lat_deg, lon_deg = load_latlon(latlon)
-    statics = {
-        "phis": np.asarray(zarr.open_array(phis, mode="r")[:], np.float32),
-        "lat": lat,
-        "lon": lon,
-        "sgh30": load_static_array(scream_ref, "sgh30"),
-        "landfrac": load_static_array(scream_ref, "landfrac"),
-    }
-    for name, arr in statics.items():
-        if arr.shape != (NCOL,):
-            raise ValueError(f"{name} shape {arr.shape}, expected {(NCOL,)}")
-    return statics, lat_deg, lon_deg
+def valid_columns(box: list[int]) -> np.ndarray:
+    """``(NCOL,)`` bool, True on the columns of a store's ``valid_box`` attribute
+    (``[face, r0, r1, c0, c1]``, pixels of the face, half-open)."""
+    face, r0, r1, c0, c1 = box
+    faces = torch.zeros(6, 2048, 2048, dtype=torch.bool)
+    faces[face, r0:r1, c0:c1] = True
+    return faces_to_unstructured(faces, ne=1024, npg=2).numpy()
 
 
-def _load_rotated_latlon(
-    path: str, rotation: GridRotation
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """``ic_store.load_latlon`` of the grid turned by ``rotation``: the rotated lat/lon
-    as the file stores them (units and dtype), then in degrees."""
-    with xr.open_dataset(path) as ds:
-        radians = str(ds["lat"].attrs.get("units", "")).lower().startswith("rad")
-    lat, lon, _, _ = load_latlon(path)
-    lat, lon = rotation.apply_stored(lat, lon, radians)
-    lat_deg, lon_deg = lat.astype(np.float64), lon.astype(np.float64)
-    if radians:
-        lat_deg, lon_deg = np.degrees(lat_deg), np.degrees(lon_deg)
-    return lat, lon, lat_deg, lon_deg
-
-
-def native_grid(
-    map_path: str,
-    *,
-    latlon: str,
-    phis: str,
-    scream_ref: str,
-    device: torch.device,
-    n_src: int,
-    rows_per_chunk: int,
-) -> TargetGrid:
-    """The native grid, fields remapped from ``n_src`` source points by the map file."""
-    statics, lat_deg, lon_deg = _native_statics(latlon, phis, scream_ref)
-    map_matrix = load_map(map_path, device)
-    if map_matrix.shape != (NCOL, n_src):
-        raise ValueError(f"map shape {tuple(map_matrix.shape)} != the source grid")
-    remap = partial(remap_horizontal, map_matrix, rows_per_chunk=rows_per_chunk)
-    return TargetGrid(statics, lat_deg, lon_deg, remap, {})
+def compute_coszr(
+    timestamp: str, lat_deg: np.ndarray, lon_deg: np.ndarray
+) -> np.ndarray:
+    text = np.datetime_as_string(np.datetime64(timestamp, "s")).replace("T", " ")
+    return np.asarray(
+        calculate_cosine_zenith_direct(text, lat_deg, lon_deg), dtype=np.float32
+    )
 
 
 def rotated_grid(
     center: tuple[float, float],
+    statics: dict[str, np.ndarray],
+    lat_deg: np.ndarray,
+    lon_deg: np.ndarray,
     *,
-    latlon: str,
-    phis: str,
-    scream_ref: str,
-    device: torch.device,
+    radians: bool,
     nlat: int,
     nlon: int,
-) -> TargetGrid:
-    """The grid rotated to put face 3's center on ``center`` (lat, lon in degrees),
-    fields interpolated bilinearly from the ``nlat`` x ``nlon`` grid, statics from the
-    nearest native point (``screamcast.window.GridRotation``)."""
-    statics, native_lat_deg, native_lon_deg = _native_statics(latlon, phis, scream_ref)
-    rotation = GridRotation.to_center(
-        native_lat_deg, native_lon_deg, center, WINDOW_FACE
-    )
-    log(f"--center={center[0]},{center[1]}: rotation matrix\n{rotation.matrix}")
-    lat, lon, lat_deg, lon_deg = _load_rotated_latlon(latlon, rotation)
-    statics.update(
-        nearest_values(
-            native_lat_deg,
-            native_lon_deg,
-            lat_deg,
-            lon_deg,
-            {name: statics[name] for name in ("phis", "sgh30", "landfrac")},
-            device,
-        ),
-        lat=lat,
-        lon=lon,
-    )
-    remap = bilinear_remap(lat_deg, lon_deg, nlat, nlon, device)
-    return TargetGrid(statics, lat_deg, lon_deg, remap, rotation.to_attrs())
-
-
-def write_store(
-    out: str,
-    state: PressureLevelState,
-    valid: str,
-    grid: TargetGrid,
-    vert: dict[str, np.ndarray],
-    p0: float,
-    *,
-    source: str,
-    history: str,
-    writers: ThreadPoolExecutor,
     device: torch.device,
-    valid_box: list[int] | None = None,
-) -> None:
-    """Write ``state`` on ``grid`` as the one-frame store ``out`` at time ``valid``.
-    With ``valid_box`` (``[face, r0, r1, c0, c1]``, pixels of the face, half-open) a
-    window-only store: NaN outside the box but in ``lat`` and ``lon``, and the box in
-    the attribute ``valid_box``."""
-    writer = ChunkWriter(out, NCOL, valid, source, history, writers)
-    attrs, outside = dict(grid.attrs), None
-    if valid_box is not None:
-        attrs["valid_box"] = list(valid_box)
-        outside = torch.from_numpy(~valid_columns(valid_box)).to(device)
-    if attrs:  # consolidated by writer.close()
-        zarr.open_group(out, mode="r+").attrs.update(attrs)
+) -> TargetGrid:
+    """The grid rotated to put face 3's center on ``center`` (lat, lon in degrees).
 
-    static = {
-        **grid.statics,
-        "coszr": compute_coszr(valid, grid.lat_deg, grid.lon_deg),
-    }
-    phis_dst = torch.from_numpy(grid.statics["phis"]).to(device)
-    fields = chain(
-        ((name, 0, torch.from_numpy(arr)) for name, arr in static.items()),
-        build_ic(state, grid.remap, phis_dst, vert, p0),
+    ``statics`` are the native grid's phis, lat, lon, sgh30 and landfrac as stored
+    (lat and lon in radians if ``radians``), ``lat_deg``/``lon_deg`` its positions in
+    degrees. On the rotated grid the fields are interpolated bilinearly from the
+    ``nlat`` x ``nlon`` grid and phis, sgh30 and landfrac are those of the nearest
+    native point (``screamcast.window.GridRotation``)."""
+    rotation = GridRotation.to_center(lat_deg, lon_deg, center, WINDOW_FACE)
+    lat, lon = rotation.apply_stored(statics["lat"], statics["lon"], radians)
+    rotated_lat_deg, rotated_lon_deg = lat.astype(np.float64), lon.astype(np.float64)
+    if radians:
+        rotated_lat_deg = np.degrees(rotated_lat_deg)
+        rotated_lon_deg = np.degrees(rotated_lon_deg)
+    nearest = nearest_values(
+        lat_deg,
+        lon_deg,
+        rotated_lat_deg,
+        rotated_lon_deg,
+        {name: statics[name] for name in ("phis", "sgh30", "landfrac")},
+        device,
     )
-    for name, j, data in fields:
-        if outside is not None and name not in ("lat", "lon"):
-            data = data.to(device).masked_fill(outside, torch.nan)
-        writer.submit(name, j, data)
-    if device.type == "cuda":
-        torch.cuda.synchronize()
-    writer.close()
+    remap = bilinear_remap(rotated_lat_deg, rotated_lon_deg, nlat, nlon, device)
+    return TargetGrid(
+        {**statics, **nearest, "lat": lat, "lon": lon},
+        rotated_lat_deg,
+        rotated_lon_deg,
+        remap,
+        rotation.to_attrs(),
+    )

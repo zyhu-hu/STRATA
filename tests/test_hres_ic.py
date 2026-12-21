@@ -20,10 +20,12 @@ import zarr
 
 from screamcast.initial_conditions.fast_ic import RD
 from screamcast.initial_conditions.hres_ic import (
-    fetch_hres_forecast,
-    fetch_hres_t0,
+    WB2_2D,
+    WB2_3D,
     surface_geopotential,
+    wb2_state,
 )
+from scripts.ace.build_stores import fetch_hres_forecast, fetch_hres_t0
 
 # isothermal hydrostatic atmosphere: z(p) = RD * T * ln(P_REF / p)
 T_ISO = 250.0
@@ -49,6 +51,37 @@ def test_surface_geopotential_is_exact_for_an_isothermal_atmosphere():
     phis = surface_geopotential(z.astype(np.float32), t_bottom, plev_pa, ps)
     np.testing.assert_allclose(
         phis, _isothermal_geopotential(ps.astype(np.float64), T_ISO), rtol=0, atol=0.1
+    )
+
+
+def test_wb2_state_turns_the_fields_north_to_south_with_phis_from_the_profile():
+    """Arrays in memory, south to north: U carries the latitude and the surface
+    pressure rises to the north, so a field left unflipped or a phis taken at the
+    wrong row would show."""
+    nlev, nlat, nlon = PLEV_HPA.size, LAT_SN.size, LON.size
+    data = {name: np.zeros((nlev, nlat, nlon), np.float32) for name in WB2_3D}
+    data |= {name: np.zeros((nlat, nlon), np.float32) for name in WB2_2D}
+    data["temperature"] += T_ISO
+    data["u_component_of_wind"] += LAT_SN[None, :, None]
+    z = _isothermal_geopotential(PLEV_HPA * 100.0, T_ISO)
+    data["geopotential"] += z[:, None, None]
+    ps_sn = np.array([60000.0, 85000.0, 92000.0, 100000.0, 104000.0], np.float32)
+    data["surface_pressure"] += ps_sn[:, None]
+    data["2m_temperature"] += LAT_SN[:, None]
+
+    state = wb2_state(data, PLEV_HPA)
+
+    np.testing.assert_array_equal(state.plev_pa, PLEV_HPA * 100.0)
+    assert set(state.atm) == {"T_mid", "qv", "U", "V", "omega"}
+    for row, lat in enumerate(LAT_SN[::-1]):  # 60 N first
+        np.testing.assert_array_equal(state.atm["U"][:, row], lat)
+        np.testing.assert_array_equal(state.sfc["T_2m"][row], lat)
+        np.testing.assert_array_equal(state.sfc["ps"][row], ps_sn[::-1][row])
+    np.testing.assert_allclose(
+        state.sfc["phis"],
+        _isothermal_geopotential(state.sfc["ps"].astype(np.float64), T_ISO),
+        rtol=0,
+        atol=0.1,
     )
 
 

@@ -14,6 +14,7 @@
 # limitations under the License.
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 import numpy as np
@@ -24,8 +25,8 @@ import zarr
 
 from screamcast.initial_conditions import fast_ic as F
 from screamcast.initial_conditions.fast_ic import GRAV, KAPPA, RD
-from screamcast.initial_conditions.ic_store import load_latlon
 from screamcast.initial_conditions.layout import NLEV, NLEV_SUBSET, VARS_3D
+from scripts.ace import build_stores
 
 P0 = 1.0e5
 P_SOURCE = torch.tensor(
@@ -241,8 +242,10 @@ def test_chunk_writer_round_trips_every_chunk_through_zarr(tmp_path):
     rng = np.random.default_rng(4)
     expected = {}
     out = str(tmp_path / "ic.zarr")
-    with F.ThreadPoolExecutor(4) as pool:
-        writer = F.ChunkWriter(out, ncol, "2016-03-20T12:00:00", "test", "h", pool)
+    with ThreadPoolExecutor(4) as pool:
+        writer = build_stores.ChunkWriter(
+            out, ncol, "2016-03-20T12:00:00", "test", "h", pool
+        )
         for name in ("phis", "lat", "lon", "sgh30", "landfrac", "T_2m", "ps", "coszr"):
             expected[name] = rng.uniform(-1.0, 1.0, ncol).astype(np.float32)
             writer.submit(name, 0, expected[name])
@@ -422,7 +425,7 @@ def test_load_map_reads_one_based_links_in_any_order(tmp_path):
                 link[column] for link in links
             ]
 
-    remap = F.load_map(path, torch.device("cpu"))
+    remap = build_stores.load_map(path, torch.device("cpu"))
     src = torch.tensor([[10.0, -1.0], [20.0, -2.0], [30.0, -3.0], [40.0, -4.0]])
     out = F.remap_horizontal(remap, src, rows_per_chunk=2)
 
@@ -476,7 +479,7 @@ def _write_arco_like_store(path, omega_units: str = "Pa s**-1") -> None:
 def test_fetch_era5_arco_selects_the_hour_and_keeps_north_to_south(tmp_path):
     store = tmp_path / "arco.zarr"
     _write_arco_like_store(store)
-    era5 = F.fetch_era5_arco("2021-07-15T12:00:00", str(store), workers=2)
+    era5 = build_stores.fetch_era5_arco("2021-07-15T12:00:00", str(store), workers=2)
 
     np.testing.assert_array_equal(era5.plev_pa, ARCO_LEVELS * 100.0)
     np.testing.assert_array_equal(era5.atm["T_mid"], 260.0)
@@ -485,18 +488,19 @@ def test_fetch_era5_arco_selects_the_hour_and_keeps_north_to_south(tmp_path):
     np.testing.assert_array_equal(era5.sfc["ps"], 1.0e5)
 
     with pytest.raises(SystemExit, match="not on the hour"):
-        F.fetch_era5_arco("2021-07-15T12:30:00", str(store), workers=1)
+        build_stores.fetch_era5_arco("2021-07-15T12:30:00", str(store), workers=1)
     with pytest.raises(SystemExit, match="is not in"):
-        F.fetch_era5_arco("2021-07-15T13:00:00", str(store), workers=1)
+        build_stores.fetch_era5_arco("2021-07-15T13:00:00", str(store), workers=1)
     bad = tmp_path / "arco_hpa.zarr"
     _write_arco_like_store(bad, omega_units="hPa s**-1")
     with pytest.raises(SystemExit, match="vertical velocity units"):
-        F.fetch_era5_arco("2021-07-15T12:00:00", str(bad), workers=1)
+        build_stores.fetch_era5_arco("2021-07-15T12:00:00", str(bad), workers=1)
 
 
 def test_latlon_units_must_match_the_values(tmp_path):
     lat_deg = np.array([-89.5, 0.0, 45.0, 89.5])
     lon_deg = np.array([0.5, 90.0, 180.0, 359.5])
+    load_latlon = build_stores.load_latlon
     for units, convert in (("degrees_north", np.asarray), ("radians", np.radians)):
         path = tmp_path / f"{units}.nc"
         xr.Dataset(
@@ -505,7 +509,8 @@ def test_latlon_units_must_match_the_values(tmp_path):
                 "lon": ("ncol", convert(lon_deg), {"units": units}),
             }
         ).to_netcdf(path)
-        _, _, lat, lon = load_latlon(str(path))
+        _, _, lat, lon, radians = load_latlon(str(path))
+        assert radians == (units == "radians")
         np.testing.assert_allclose(lat, lat_deg, atol=1e-5)
         np.testing.assert_allclose(lon, lon_deg, atol=1e-4)
 

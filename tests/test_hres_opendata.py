@@ -24,6 +24,7 @@ import pytest
 import xarray as xr
 
 from screamcast.initial_conditions import hres_opendata
+from scripts.ace import build_stores
 
 LAT = np.linspace(90.0, -90.0, hres_opendata.NLAT)
 LON = np.arange(hres_opendata.NLON) * 0.25
@@ -100,6 +101,6 @@ def test_fetch_asks_earth2studio_for_the_requested_lead(monkeypatch):
     data.IFS_FX = IFS_FX
     monkeypatch.setitem(sys.modules, "earth2studio", types.ModuleType("earth2studio"))
     monkeypatch.setitem(sys.modules, "earth2studio.data", data)
-    monkeypatch.setattr(hres_opendata, "ifs_state", lambda da: da)
-    hres_opendata.fetch_ifs_forecast(np.datetime64("2024-03-06T12"), 18)
+    monkeypatch.setattr(build_stores, "ifs_state", lambda da: da)
+    build_stores.fetch_ifs_forecast(np.datetime64("2024-03-06T12"), 18)
     assert calls == [(datetime.datetime(2024, 3, 6, 12), datetime.timedelta(hours=18))]

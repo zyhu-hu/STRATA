@@ -13,7 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """``screamcast.initial_conditions.target_grid``: the bilinear remap of the rotated grid
-against scipy's bilinear interpolation, and window-only stores.
+against scipy's bilinear interpolation and the rotated grid from arrays; window-only
+stores as ``scripts/ace/build_stores.py`` writes them.
 """
 
 import numpy as np
@@ -23,15 +24,16 @@ import torch
 import zarr
 
 from screamcast.cubesphere_transforms import unstructured_to_6faces
-from screamcast.initial_conditions import target_grid
-from screamcast.initial_conditions.ic_store import (
-    create_ic_store,
-    valid_columns,
-    validate_zarr,
-)
 from screamcast.initial_conditions.layout import NCOL
-from screamcast.initial_conditions.target_grid import bilinear_remap, nearest_values
+from screamcast.initial_conditions.target_grid import (
+    TargetGrid,
+    bilinear_remap,
+    nearest_values,
+    rotated_grid,
+    valid_columns,
+)
 from screamcast.window._grid_rotation import GridRotation, latlon_to_xyz
+from scripts.ace import build_stores
 from tests.toy_cube import cube_latlon
 
 BOX = [3, 256, 640, 1024, 1152]  # 384 rows x 128 columns of face 3
@@ -101,25 +103,72 @@ def test_nearest_values_takes_each_target_from_its_nearest_source():
     np.testing.assert_array_equal(got["f"], pick)
 
 
-def test_rotated_grid_puts_the_center_of_face_3_on_the_center(monkeypatch):
-    """The rotation recorded in the store attributes moves the center of face 3 of the
-    native grid (on the toy cube at (0, -90)) to ``center``. Files are not read."""
+def _rotated(center, radians=False):
+    """``rotated_grid`` of the toy cube (8 x 8 pixels a face) as the native grid: lat
+    and lon stored in float32, in radians or degrees, and statics that carry the index
+    of their column. Also the native positions in degrees."""
     lat, lon = (a.double().numpy().ravel() for a in cube_latlon(8, 0))
-    statics = {name: np.zeros(lat.size, np.float32) for name in ("phis", "sgh30")}
-    statics["landfrac"] = statics["phis"]
-    monkeypatch.setattr(target_grid, "_native_statics", lambda *a: (statics, lat, lon))
-    monkeypatch.setattr(
-        target_grid, "_load_rotated_latlon", lambda path, rot: (lat, lon, lat, lon)
+    index = np.arange(lat.size, dtype=np.float32)
+    stored = np.radians if radians else np.asarray
+    statics = {
+        "phis": index,
+        "lat": stored(lat).astype(np.float32),
+        "lon": stored(lon).astype(np.float32),
+        "sgh30": index + 0.5,
+        "landfrac": -index,
+    }
+    grid = rotated_grid(
+        center,
+        statics,
+        lat,
+        lon,
+        radians=radians,
+        nlat=NLAT,
+        nlon=NLON,
+        device=torch.device("cpu"),
     )
-    monkeypatch.setattr(target_grid, "nearest_values", lambda *a: {})
-    monkeypatch.setattr(target_grid, "bilinear_remap", lambda *a: None)
+    return grid, lat, lon
+
+
+@pytest.mark.parametrize("radians", [False, True])
+def test_rotated_grid_puts_the_center_of_face_3_on_the_center(radians):
+    """The rotation recorded in the attributes moves the center of face 3 of the
+    native grid (on the toy cube at (0, -90)) to ``center``, and the positions the
+    grid keeps are the native points turned by it, stored in the units they came in."""
     center = (19.1417, -45.0)
-    grid = target_grid.rotated_grid(
-        center, latlon="", phis="", scream_ref="", device=None, nlat=0, nlon=0
-    )
+    grid, lat, lon = _rotated(center, radians)
     matrix = GridRotation.from_attrs(grid.attrs).matrix
     face3 = np.array([0.0, -1.0, 0.0])
     np.testing.assert_allclose(matrix @ face3, latlon_to_xyz(*center), atol=1e-12)
+    turned = latlon_to_xyz(lat, lon) @ matrix.T
+    np.testing.assert_allclose(
+        latlon_to_xyz(grid.lat_deg, grid.lon_deg), turned, atol=1e-6
+    )
+    for name, deg in (("lat", grid.lat_deg), ("lon", grid.lon_deg)):
+        stored = grid.statics[name]
+        assert stored.dtype == np.float32
+        in_degrees = np.degrees(stored.astype(np.float64)) if radians else stored
+        np.testing.assert_array_equal(in_degrees, deg)
+
+
+def test_a_quarter_turn_about_the_pole_permutes_the_statics():
+    """Center (0, 0) turns the toy cube a quarter turn about the pole, which maps the
+    cube onto itself: every rotated point is a native point, so the rotated statics
+    are the native ones in another order, the same order for all three, each taken
+    from the native point at that position; the remap keeps a constant field."""
+    grid, lat, lon = _rotated((0.0, 0.0))
+    source = grid.statics["phis"].astype(int)  # the native column each one took
+    assert (source != np.arange(lat.size)).all()
+    np.testing.assert_array_equal(np.sort(source), np.arange(lat.size))
+    np.testing.assert_allclose(
+        latlon_to_xyz(grid.lat_deg, grid.lon_deg),
+        latlon_to_xyz(lat[source], lon[source]),
+        atol=1e-6,
+    )
+    np.testing.assert_array_equal(grid.statics["sgh30"], source + 0.5)
+    np.testing.assert_array_equal(grid.statics["landfrac"], -source)
+    ones = torch.ones(NLAT * NLON, 2)
+    np.testing.assert_allclose(grid.remap(ones).numpy(), 1.0, atol=1e-6)
 
 
 def test_valid_columns_are_exactly_the_box():
@@ -165,14 +214,14 @@ def test_a_window_only_store_holds_nan_outside_its_box(
         def close(self):
             pass
 
-    monkeypatch.setattr(target_grid, "build_ic", build_ic)
-    monkeypatch.setattr(target_grid, "ChunkWriter", Writer)
-    grid = target_grid.TargetGrid(
+    monkeypatch.setattr(build_stores, "build_ic", build_ic)
+    monkeypatch.setattr(build_stores, "ChunkWriter", Writer)
+    grid = TargetGrid(
         statics, zeros, zeros, lambda src: remapped[None], {"center": [19.0, -45.0]}
     )
     out = str(tmp_path / "s.zarr")
     kw = dict(source="", history="", writers=None, device=torch.device("cpu"))
-    target_grid.write_store(
+    build_stores.write_store(
         out, None, "2024-10-02T12", grid, {}, 0.0, **kw, valid_box=valid_box
     )
     attrs = dict(zarr.open_group(out).attrs)
@@ -194,14 +243,14 @@ def test_a_window_only_store_holds_nan_outside_its_box(
 
 def test_validate_zarr_checks_the_box_of_a_window_only_store(tmp_path):
     out = str(tmp_path / "s.zarr")
-    root = create_ic_store(out, NCOL, "2024-10-02T12:00:00", "test", "")
+    root = build_stores.create_ic_store(out, NCOL, "2024-10-02T12:00:00", "test", "")
     keep = valid_columns(BOX)
     u = np.where(keep, 1.0, np.nan).astype(np.float32)
     root.attrs["valid_box"] = BOX
     root["U"][0, 0] = u
     zarr.consolidate_metadata(out)
-    validate_zarr(out, "2024-10-02T12:00:00")
+    build_stores.validate_zarr(out, "2024-10-02T12:00:00")
     u[np.flatnonzero(keep)[-1]] = np.nan
     root["U"][0, 0] = u
     with pytest.raises(SystemExit, match="non-finite"):
-        validate_zarr(out, "2024-10-02T12:00:00")
+        build_stores.validate_zarr(out, "2024-10-02T12:00:00")
