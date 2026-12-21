@@ -17,7 +17,9 @@ halo exchange with driver boundary tiles, and the rotation (``docs/window.md``).
 
 from screamcast.window._grid import (
     GRID_FIELDS,
+    WINDOW_ATTRS,
     WindowGrid,
+    check_stores_native,
     check_stores_on_grid,
 )
 from screamcast.window._grid_rotation import GridRotation
@@ -32,10 +34,12 @@ __all__ = [
     "DriverBoundary",
     "GRID_FIELDS",
     "GridRotation",
+    "WINDOW_ATTRS",
     "WINDOW_FACE",
     "WindowGrid",
     "WindowHaloPadding",
     "WindowTileTopology",
     "centered_outer_box",
+    "check_stores_native",
     "check_stores_on_grid",
 ]

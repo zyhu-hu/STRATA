@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Initial conditions are built by one command, `scripts/ace/build_stores.py`
+  (`stores` for one-frame stores, `grid` for the grid file of a regional
+  window). The command lines `python -m screamcast.initial_conditions.fast_ic`
+  and `python -m screamcast.initial_conditions.hres_ic` are removed: use
+  `build_stores.py stores --source era5` and `--source hres-analysis` (the store
+  is named `<tag-prefix>_f<lead>`; `--era5-zarr`, `--hres-zarr` and `--tag` have
+  no replacement). `python -m screamcast.initial_conditions.build_map` is now
+  `python scripts/ace/build_map.py`. `screamcast/initial_conditions/` holds only
+  functions of arrays; `ic_store.py` is gone.
 - Fix the slow pixel-stage depthwise conv (#6): pin physicsnemo main @
   `fae6bb2b`, which contains NVIDIA/physicsnemo#2140. Its Strata
   `DepthwiseConv` defaults to `chunk_size="auto"` instead of fixed

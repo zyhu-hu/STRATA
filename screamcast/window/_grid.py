@@ -106,6 +106,20 @@ def check_stores_on_grid(grid_attrs: Mapping, stores: Mapping[str, Mapping]) -> 
             )
 
 
+def check_stores_native(stores: Mapping[str, Mapping]) -> None:
+    """Refuse, for a global run, a store that is not the whole native grid: one whose
+    attributes (``stores`` maps each path to them) name a window, a rotation or a
+    ``valid_box`` of the columns it holds."""
+    for path, attrs in stores.items():
+        found = [name for name in (*WINDOW_ATTRS, "valid_box") if name in attrs]
+        if found:
+            raise ValueError(
+                f"{path} is a store of a regional window (attributes {found}): a "
+                "global run needs stores on the native grid (build_stores.py stores "
+                "--map); a window run takes its grid file with --window-grid"
+            )
+
+
 def _plain(attrs: Mapping) -> dict:
     """Attribute values as lists of floats, to compare a file's with a grid's."""
     out = {}

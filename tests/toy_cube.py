@@ -17,6 +17,8 @@
 import numpy as np
 import torch
 
+from screamcast.cubesphere_transforms import faces_to_unstructured
+
 
 def cube_latlon(n: int, pad: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Gnomonic equiangular cube, cell centers, each face extended by ``pad`` cells."""
@@ -50,3 +52,22 @@ def cube_area(n: int) -> np.ndarray:
     jac = (1 + X**2) * (1 + Y**2) / (1 + X**2 + Y**2) ** 1.5
     area = np.broadcast_to(jac, (6, n, n))
     return area * (4 * np.pi / area.sum())
+
+
+def cube_columns(faces: np.ndarray) -> np.ndarray:
+    """``(6, n, n)`` face fields as the flat grid of a pg2 cubed sphere: face by face,
+    element by element, each element as its 2 x 2 points."""
+    n = faces.shape[-1]
+    return faces_to_unstructured(torch.from_numpy(faces), ne=n // 2, npg=2).numpy()
+
+
+def cube_native(n: int, unsigned_lon: bool = False):
+    """The toy cube as a native grid, each array flat (``cube_columns``): statics that
+    carry the index of their column, positions in degrees (longitudes from -180, or
+    from 0 with ``unsigned_lon``) and areas."""
+    lat, lon = (cube_columns(a.double().numpy()) for a in cube_latlon(n, 0))
+    if unsigned_lon:
+        lon = np.mod(lon, 360.0)
+    index = np.arange(lat.size, dtype=np.float32)
+    statics = {"phis": index, "sgh30": index + 0.5, "landfrac": -index}
+    return statics, lat, lon, cube_columns(cube_area(n).astype(np.float32))

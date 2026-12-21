@@ -13,8 +13,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""One-frame SCREAM ne1024pg2 stores for ``run_screamcast_nudged.py``, and the grid file
-of a regional window.
+"""One-frame SCREAM ne1024pg2 stores and window grid files for the forecast runner.
 
 ``build_stores.py stores`` writes the state at ``--init`` + each lead, one store per
 lead; ``build_stores.py grid`` writes the grid file of a window (below).
@@ -85,6 +84,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import shutil
 import sys
@@ -140,7 +140,7 @@ from screamcast.initial_conditions.target_grid import (
     window_grid,
     window_target,
 )
-from screamcast.window import WindowGrid
+from screamcast.window import GRID_FIELDS, WINDOW_ATTRS, WindowGrid
 
 NLAT, NLON = 721, 1440  # the 0.25 deg grid of every source
 FACE_SIZE = 2048  # pixels per side of an ne1024pg2 face
@@ -185,10 +185,15 @@ def parse_window_tiles(text: str) -> tuple[int, int]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # no abbreviations: "--out" must not stand for "--out-dir"
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], allow_abbrev=False
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    p = commands.add_parser("grid", help="the grid file of a regional window")
+    p = commands.add_parser(
+        "grid", help="the grid file of a regional window", allow_abbrev=False
+    )
     p.add_argument(
         "--center",
         required=True,
@@ -215,7 +220,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out", required=True, help="the grid file to write (a Zarr store)")
     p.add_argument("--device", default="cuda", help="cuda, or cpu (slower)")
 
-    p = commands.add_parser("stores", help="one store per lead of --init")
+    p = commands.add_parser(
+        "stores", help="one store per lead of --init", allow_abbrev=False
+    )
     p.add_argument(
         "--source",
         choices=SOURCES,
@@ -276,8 +283,16 @@ def parse_args() -> argparse.Namespace:
         lead not in WB2_LEADS for lead in args.leads
     ):
         parser.error("WeatherBench2 has leads 0 to 240 h every 6 h")
-    if args.map is not None and None in (args.phis, args.latlon, args.scream_ref):
+    if np.datetime64(args.init, "s") != np.datetime64(args.init, "h"):
+        parser.error(f"--init {args.init} is not on the hour")
+    native = (args.phis, args.latlon, args.scream_ref)
+    if args.map is not None and None in native:
         parser.error("--map needs --phis, --latlon and --scream-ref")
+    if args.grid is not None and any(v is not None for v in native):
+        parser.error(
+            "--grid takes the statics of the grid file: --phis, --latlon and "
+            "--scream-ref go with --map (or with the grid command)"
+        )
     return args
 
 
@@ -692,9 +707,29 @@ def write_store(
     writer.close()
 
 
+def is_window_grid(path: str) -> bool:
+    """Whether the directory ``path`` is a grid file as ``write_window_grid`` writes
+    one: a Zarr group with the grid's attributes that holds its fields and nothing
+    else."""
+    metadata = os.path.join(path, "zarr.json")
+    if not os.path.isfile(metadata):
+        return False
+    with open(metadata) as handle:
+        attrs = json.load(handle).get("attributes", {})
+    entries = set(os.listdir(path)) - {"zarr.json"}
+    return all(name in attrs for name in WINDOW_ATTRS) and entries == set(GRID_FIELDS)
+
+
 def write_window_grid(path: str, grid: WindowGrid, history: str) -> None:
-    """Write ``grid`` as the grid file ``path`` (replaced if it exists)."""
+    """Write ``grid`` as the grid file ``path``. An existing grid file is replaced;
+    anything else at ``path`` is refused, so that a mistaken ``--out`` deletes no
+    stores."""
     if os.path.exists(path):
+        if not is_window_grid(path):
+            raise SystemExit(
+                f"--out {path} exists and is not a window grid file: it is not "
+                "replaced. Remove it or give another path"
+            )
         shutil.rmtree(path)
     root = zarr.open_group(path, mode="w", zarr_format=3)
     root.attrs.update(grid.to_attrs())

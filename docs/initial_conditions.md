@@ -76,7 +76,7 @@ file with HICCUP's `ncremap -G` grid description if `--src-scrip` does not
 exist:
 
 ```bash
-python scripts/ace/build_map.py \
+PYTHONPATH=$PWD python scripts/ace/build_map.py \
   --dst-scrip "$AUX_DATA_ROOT/ne1024pg2_scrip.nc" \
   --src-scrip "$WORK/grid/scrip_ERA5_721x1440.nc" \
   --map "$WORK/map/map_721x1440_to_ne1024pg2.nc"
@@ -254,7 +254,7 @@ levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
   store per lead from it. From the 2024-03-05 12 UTC forecast on, ECMWF's open data
   holds the 00 and 12 UTC HRES forecasts at 0.25 deg with omega on the same 13
   levels; `build_stores.py` (default `--source`, via earth2studio) builds one store
-  per lead from it, and lead 0 is the analysis (see [window.md](window.md#driver-stores)).
+  per lead from it, and lead 0 is the analysis (see [window.md](window.md#stores)).
   With `--grid GRID` in place of `--map` it builds any source's stores on the points
   of a regional window only (bilinear from the 0.25 deg grid, statics from the grid
   file; see [window.md](window.md#the-grid-file)).
@@ -292,7 +292,9 @@ level, against IBTrACS (1-min 10-m wind):
 
 `build_stores.py` only needs the STRATA Docker image. `build_map.py` needs a
 conda environment with conda-forge `nco` (provides `ncremap`; the PyPI `nco`
-wrapper does not work) and `tempest-remap`, plus `numpy` and `netcdf4`. The
+wrapper does not work) and `tempest-remap`, plus `numpy` and `netcdf4`. It
+imports two small modules of this repository, so run it from the repository root
+with `PYTHONPATH=$PWD` when the package is not installed in that environment. The
 validation ICs were built in an environment with nco 5.4.1 and tempest-remap
 2.2.0.
 

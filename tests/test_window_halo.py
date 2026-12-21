@@ -29,6 +29,7 @@ from screamcast.distributed_halo import (
     NormalizedHaloAdjoint,
     TileTopology,
 )
+from screamcast.drivers import build_driver_boundary
 from screamcast.window._halo import DriverBoundary, WindowHaloPadding, smooth
 from screamcast.window._topology import (
     WINDOW_FACE,
@@ -261,6 +262,60 @@ def _driver_boundary(size, ic, drivers, smooth_px):
         if h:
             boundary.add(h, _box(topo, field))
     return topo, boundary
+
+
+def test_the_window_halo_refuses_positions_that_are_not_its_box(grid):
+    topo = _topology((3, 2))
+    lat, lon = grid
+    interior = (..., slice(PAD, PAD + FACE), slice(PAD, PAD + FACE))
+    box = _box(topo, lat[interior])
+    kw = dict(topology=topo, device=torch.device("cpu"))
+    with pytest.raises(ValueError, match="are not the"):
+        WindowHaloPadding.from_box(lat=box[1:], lon=box[1:], **kw)
+    with pytest.raises(ValueError, match="are not the"):
+        WindowHaloPadding.from_box(lat=box.T, lon=box.T, **kw)
+    wide = WindowTileTopology(
+        world_size=1,
+        rank=0,
+        face_size=FACE,
+        tile_size=TILE,
+        halo_width=TILE + 1,
+        window=centered_window(3, 2, FACE // TILE),
+    )
+    with pytest.raises(ValueError, match="wider than the one-tile boundary"):
+        WindowHaloPadding.from_box(
+            topology=wide, lat=box, lon=box, device=torch.device("cpu")
+        )
+
+
+def test_build_driver_boundary_loads_each_driver_once_and_shows_it_to_on_driver(size):
+    """Drivers that are constant fields of their own hour: each is loaded once, in
+    time order, and shown to ``on_driver``; the boundary is the IC plus the driver's
+    change since the start."""
+    topo = _topology(size)
+    _, r0, r1, c0, c1 = topo.outer_pixel_box()
+    shape = (1, r1 - r0, c1 - c0)
+    ic = torch.full(shape, 100.0)
+    drivers = [(h, f"source {h}", None, f"path {h}") for h in (0.0, 6.0, 12.0)]
+    loaded, seen = [], []
+
+    def load_box(driver):
+        loaded.append(driver[1])
+        return torch.full(shape, float(driver[0]))
+
+    kw = dict(topology=topo, ic_box=ic, drivers=drivers, load_box=load_box)
+    kw.update(smooth_px=1, device=torch.device("cpu"))
+    boundary = build_driver_boundary(
+        **kw,
+        last_hours=12.0,
+        on_driver=lambda hours, box: seen.append((hours, float(box.mean()))),
+    )
+    assert loaded == ["source 0.0", "source 6.0", "source 12.0"]
+    assert seen == [(0.0, 0.0), (6.0, 6.0), (12.0, 12.0)]
+    at_9h = boundary.boundary_at(9.0)
+    torch.testing.assert_close(at_9h, torch.full_like(at_9h, 109.0))
+    with pytest.raises(ValueError, match="boundary drivers end"):
+        build_driver_boundary(**kw, last_hours=12.5)
 
 
 def test_driver_boundary_blends_the_bracketing_drivers(size):

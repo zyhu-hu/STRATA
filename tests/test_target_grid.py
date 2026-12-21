@@ -13,21 +13,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """``screamcast.initial_conditions.target_grid``: the bilinear remap against scipy's
-bilinear interpolation, the grid of a window from the arrays of a toy cube, and the
-store ``scripts/ace/build_stores.py`` writes on it.
+bilinear interpolation, and the grid of a window from the arrays of a toy cube.
 """
 
 import numpy as np
+import pytest
 import scipy.interpolate
 import torch
-import zarr
 
-from screamcast.cubesphere_transforms import (
-    faces_to_unstructured,
-    unstructured_to_6faces,
-)
+from screamcast.cubesphere_transforms import unstructured_to_6faces
 from screamcast.initial_conditions.target_grid import (
-    TargetGrid,
     bilinear_remap,
     box_columns,
     nearest_values,
@@ -35,13 +30,13 @@ from screamcast.initial_conditions.target_grid import (
     window_target,
 )
 from screamcast.window._grid_rotation import latlon_to_xyz
-from scripts.ace import build_stores
-from tests.toy_cube import cube_area, cube_latlon
+from tests.toy_cube import cube_native
 
 FACE, TILE = 16, 2  # the toy cube: 8 x 8 tiles a face
 BOX = (3, 4, 12, 4, 12)  # a 2 x 2 window with its boundary tiles: 8 x 8 pixels
 
 NLAT, NLON = 7, 12  # 30 deg steps
+CPU = torch.device("cpu")
 LATS = np.linspace(90, -90, NLAT)
 LONS = np.arange(NLON) * 360.0 / NLON
 
@@ -106,32 +101,20 @@ def test_nearest_values_takes_each_target_from_its_nearest_source():
     np.testing.assert_array_equal(got["f"], pick)
 
 
-def _flat(faces: np.ndarray) -> np.ndarray:
-    """``(6, FACE, FACE)`` -> the flat grid, element by element."""
-    return faces_to_unstructured(torch.from_numpy(faces), ne=FACE // 2, npg=2).numpy()
-
-
-def _native():
-    """The toy cube as a native grid: statics that carry the index of their column,
-    positions in degrees and areas, each flat."""
-    lat, lon = (_flat(a.double().numpy()) for a in cube_latlon(FACE, 0))
-    index = np.arange(lat.size, dtype=np.float32)
-    statics = {"phis": index, "sgh30": index + 0.5, "landfrac": -index}
-    return statics, lat, lon, _flat(cube_area(FACE).astype(np.float32))
-
-
-def _grid(center):
-    statics, lat, lon, area = _native()
+def _grid(center, n_rows=2, n_cols=2, unsigned_lon=False):
+    """``window_grid`` on the toy cube, and the native positions and areas."""
+    statics, lat, lon, area = cube_native(FACE, unsigned_lon)
     grid = window_grid(
-        center, 2, 2, TILE, statics, lat, lon, area, device=torch.device("cpu")
+        center, n_rows, n_cols, TILE, statics, lat, lon, area, device=CPU
     )
     return grid, lat, lon, area
 
 
-def _box(flat: np.ndarray, face: int = BOX[0]) -> np.ndarray:
-    """The pixels of ``BOX`` on ``face`` of a flat field, ``(8, 8)``."""
+def _box(flat: np.ndarray, face: int = BOX[0], box=BOX) -> np.ndarray:
+    """The pixels of ``box`` (rows and columns; default ``BOX``) on ``face`` of a flat
+    field."""
     faces = unstructured_to_6faces(torch.from_numpy(flat), ne=FACE // 2, npg=2)
-    return faces[face, BOX[1] : BOX[2], BOX[3] : BOX[4]].numpy()
+    return faces[face, box[1] : box[2], box[3] : box[4]].numpy()
 
 
 def test_box_columns_are_the_columns_of_the_face_layout():
@@ -173,58 +156,44 @@ def test_a_quarter_turn_takes_the_statics_of_the_face_it_lands_on():
     )
 
 
+def test_a_window_that_is_not_square_is_its_own_box():
+    """3 rows by 1 column of tiles: with the frame, tiles 1 to 6 by 2 to 5 of the 8 a
+    side, 10 x 6 pixels, rows first."""
+    grid, lat, lon, area = _grid((19.1417, -45.0), 3, 1)
+    assert grid.shape == (10, 6)
+    box = (3, 2, 12, 4, 10)
+    np.testing.assert_array_equal(grid.fields["area"], _box(area, box=box))
+    turned = latlon_to_xyz(_box(lat, box=box), _box(lon, box=box))
+    turned = turned @ grid.rotation.matrix.T
+    got = latlon_to_xyz(grid.fields["lat"], grid.fields["lon"])
+    np.testing.assert_allclose(got, turned, atol=1e-6)
+
+
+@pytest.mark.parametrize("unsigned_lon", [False, True])
+def test_a_window_grid_keeps_the_longitude_range_of_the_native_grid(unsigned_lon):
+    """A window across the date line: longitudes from -180 stay in (-180, 180], those
+    from 0 stay in [0, 360)."""
+    grid, *_ = _grid((19.1417, 170.0), unsigned_lon=unsigned_lon)
+    lon = grid.fields["lon"]
+    if unsigned_lon:
+        assert lon.min() >= 0.0 and lon.max() > 180.0
+    else:
+        assert lon.min() < 0.0 and lon.max() <= 180.0
+
+
 def test_the_columns_of_a_store_on_a_window_grid_are_its_pixels():
-    """Row-major, with the grid's statics and attributes; the remap interpolates to
-    its positions: the field that holds its own latitude is linear between the rows,
-    so it comes out as the grid's latitudes."""
-    grid, *_ = _grid((19.1417, -45.0))
-    target = window_target(grid, NLAT, NLON, torch.device("cpu"))
+    """Row-major, with the grid's statics, positions and attributes; the remap
+    interpolates to those positions (scipy's bilinear interpolation of a random field
+    at the grid's latitudes and longitudes)."""
+    grid, *_ = _grid((19.1417, -45.0), 3, 1)
+    target = window_target(grid, NLAT, NLON, CPU)
     assert list(target.statics) == ["phis", "lat", "lon", "sgh30", "landfrac"]
     for name, values in target.statics.items():
         np.testing.assert_array_equal(values, grid.fields[name].ravel())
     np.testing.assert_array_equal(target.lat_deg, grid.fields["lat"].ravel())
+    np.testing.assert_array_equal(target.lon_deg, grid.fields["lon"].ravel())
     assert target.attrs == grid.to_attrs()
-    latitude = torch.from_numpy(np.repeat(LATS, NLON).astype(np.float32))[:, None]
-    np.testing.assert_allclose(
-        target.remap(latitude)[0].numpy(), target.lat_deg, atol=1e-4
-    )
-
-
-def test_write_store_writes_every_field_of_the_columns(monkeypatch, tmp_path):
-    """The statics as given, coszr, and what ``build_ic`` yields, with the grid's
-    attributes on the store."""
-    ncol = 64
-    names = ("phis", "lat", "lon", "sgh30", "landfrac")
-    statics = {
-        n: np.arange(ncol, dtype=np.float32) % (9 + i) for i, n in enumerate(names)
-    }
-    zeros, written = np.zeros(ncol), {}
-    remapped = torch.from_numpy(statics["sgh30"] + 0.5)
-
-    def build_ic(state, remap, phis_dst, vert, p0):
-        yield "T_2m", 0, remap(None)[0]
-        yield "ps", 0, phis_dst
-
-    class Writer:
-        def __init__(self, out, n, *args):
-            assert n == ncol
-            zarr.open_group(out, mode="w")
-
-        def submit(self, name, j, data):
-            written[name] = data.numpy()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(build_stores, "build_ic", build_ic)
-    monkeypatch.setattr(build_stores, "ChunkWriter", Writer)
-    attrs = {"window_tiles": [2, 2], "tile_size": 2}
-    grid = TargetGrid(statics, zeros, zeros, lambda src: remapped[None], attrs)
-    out = str(tmp_path / "s.zarr")
-    kw = dict(source="", history="", writers=None, device=torch.device("cpu"))
-    build_stores.write_store(out, None, "2024-10-02T12", grid, {}, 0.0, **kw)
-    assert dict(zarr.open_group(out).attrs) == attrs
-    want = {"T_2m": remapped.numpy(), "ps": statics["phis"], **statics}
-    for name, values in want.items():
-        np.testing.assert_array_equal(written[name], values, err_msg=name)
-    assert np.isfinite(written["coszr"]).all()
+    field = np.random.default_rng(7).normal(size=(NLAT, NLON))
+    want = _scipy_periodic(target.lat_deg, target.lon_deg, field)
+    source = torch.from_numpy(field.astype(np.float32).reshape(-1, 1))
+    np.testing.assert_allclose(target.remap(source)[0].numpy(), want, atol=1e-4)

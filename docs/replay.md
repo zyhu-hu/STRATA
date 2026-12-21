@@ -12,9 +12,7 @@ its 5 km, 10-minute grid. It works for global runs and for regional windows
 The README's [Forecasts from ERA5 or ECMWF HRES](../README.md#forecasts-from-era5-or-ecmwf-hres) has the
 stores and the command: a replayed run starts from an initial-condition store
 (`--ic-store`) and adds `--replay` and the driver stores (`--driver-stores`, see
-[Drivers](#drivers)), on the globe or on a window. The log has one line per analysis and
-variable with the root-mean-square of the block increment and of its low-passed part
-(`replay +6 h U_24: increment rms ...`).
+[Drivers](#drivers)), on the globe or on a window.
 
 ## How it works
 
@@ -171,5 +169,6 @@ every rank evaluates about 172,000 spherical-harmonic modes on its 1.6 million p
 - The increment is computed every 6 hours from 6-hourly drivers; between analyses the
   run is free.
 - `--correction` nudging and `--replay` do not combine.
-- The drivers are full-resolution stores (about 9 GB per driver time), each read in
-  full at start-up, so start-up grows with the number of drivers.
+- The drivers are full-resolution stores, each read at start-up (about 9 GB per
+  driver time on the native grid; a window's hold only its own points), so start-up
+  grows with the number of drivers.

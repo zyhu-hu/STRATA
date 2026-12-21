@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 from screamcast.distributed_halo import TileTopology
-from scripts.ace.run_screamcast_nudged import run_scream
+from scripts.ace.run_screamcast_nudged import box_on_faces, run_scream
 
 
 class _Identity:
@@ -63,3 +63,14 @@ def test_step_k_reads_the_boundary_at_its_start_k_dt():
         start_step=2,
     )
     assert clock.hours == [1.0, 1.5, 2.0]
+
+
+def test_a_window_field_sits_at_its_box_in_the_face_layout():
+    """Rows and columns keep their order; every other pixel of the six faces is the
+    fill value."""
+    box = np.arange(6, dtype=np.float32).reshape(2, 3)
+    faces = box_on_faces(box, (3, 640, 642, 1000, 1003), np.nan)
+    assert faces.shape == (6, 2048, 2048) and faces.dtype == np.float32
+    np.testing.assert_array_equal(faces[3, 640:642, 1000:1003], box)
+    assert np.isnan(faces).sum() == faces.size - 6
+    assert box_on_faces(box, (3, 640, 642, 1000, 1003), 0.0).sum() == box.sum()

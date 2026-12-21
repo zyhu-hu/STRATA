@@ -87,3 +87,10 @@ def test_to_center_puts_the_window_face_center_on_the_center():
     np.testing.assert_allclose(
         rotation.matrix @ _xyz(0.0, -90.0), _xyz(*KIRK), atol=1e-12
     )
+
+
+def test_attributes_without_a_rotation_are_refused():
+    with pytest.raises(ValueError, match="no rotation"):
+        GridRotation.from_attrs({"initial_time": "2024-10-02T12:00:00"})
+    with pytest.raises(ValueError, match="needs all of"):
+        GridRotation.from_attrs({"rotation_center": [19.0, -45.0]})

@@ -213,6 +213,14 @@ def test_isothermal_atmosphere_at_rest_gives_closed_form_ic():
         emitted[name, j] = field.numpy()
 
     assert len(emitted) == len(VARS_3D) * NLEV_SUBSET + 2
+    # the surface fields, then each output level from the bottom up
+    order = [("T_2m", 0), ("ps", 0)]
+    for j in reversed(range(NLEV_SUBSET)):
+        order += [
+            (name, j)
+            for name in ("z_mid", "PotentialTemperature", "qv", "U", "V", "omega")
+        ]
+    assert list(emitted) == order
     assert np.array_equal(emitted["ps", 0], ps)
     assert np.array_equal(emitted["T_2m", 0], np.full(ncol, 281.0, np.float32))
     ps64 = ps.astype(np.float64)

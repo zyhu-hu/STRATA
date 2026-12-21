@@ -110,6 +110,10 @@ class WindowHaloPadding(torch.nn.Module):
                 f"{(r1 - r0, c1 - c0)} box of the window and its boundary tiles"
             )
         ts, halo = topology.tile_size, topology.halo_width
+        if halo > ts:
+            raise ValueError(
+                f"halo {halo} is wider than the one-tile boundary ({ts} px)"
+            )
 
         def padded_tiles(x: torch.Tensor) -> torch.Tensor:
             return torch.stack(

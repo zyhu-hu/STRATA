@@ -315,8 +315,8 @@ python scripts/ace/build_stores.py stores \
 
 Another date on the same window repeats only the second command. For a global run give
 `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` with `--phis`, `--latlon` and
-`--scream-ref` in place of `--grid` (5 native-grid stores took about 2 minutes on one
-GPU with the downloads). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE`.
+`--scream-ref` in place of `--grid` (one native-grid ERA5 store took about 30 s on one
+GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE`.
 
 ### 2. Domain: the globe or a window
 
@@ -382,8 +382,7 @@ globe use native stores, add `--sht-omega-lmax 3` and run on more GPUs (`srun --
 --ntasks-per-node=8 python ...`). The output is laid out as in
 [Forecast output](#forecast-output), with NaN outside a window (whose regional means are
 off unless `--regional-averages` is given); a window's output holds the true lat/lon of
-the window and its boundary tiles. The log has one line per analysis with the size of the
-increment.
+the window and its boundary tiles.
 
 The data keep their own licences: credit ECMWF or Copernicus as [License](#license)
 says.

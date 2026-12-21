@@ -11,13 +11,18 @@ the cubed sphere is rotated: the window's points are those of a grid turned so t
 center of face 3 sits on the window's center, with north still north there. The window
 then never meets a face edge or a cube corner, wherever it is on the globe.
 
-A window run has three stages, and nothing in them holds the globe on the model grid:
+A window run has three stages. The files that pass between them hold only the window
+and its boundary tiles, and the stores and the run compute nothing outside them:
 
 1. **Grid.** The window's points and static fields depend on the region only. They are
-   built once and saved as a *grid file*.
+   built once and saved as a *grid file*. This stage reads the native grid (positions,
+   statics, areas of all its columns) to find the window's values.
 2. **Stores.** The initial condition and the drivers depend on the date and the data
    source. Each is built on the grid file's points and holds nothing else.
-3. **Run.** The run reads the grid file, the stores and the checkpoint.
+3. **Run.** The run takes the window's geometry from the grid file and its states from
+   the stores. The model still loads its own static fields for the whole native grid
+   from `AUX_DATA_ROOT` and regrids them to the window's positions, as in a global
+   run.
 
 ## Run
 
@@ -164,7 +169,8 @@ One node of 8 NVIDIA H100 80 GB GPUs (2026-12-16), 24 h (144
 steps) with `torch.compile`, HRES forecast stores at +0 to +24 h as drivers. Whole run:
 container start, model, halo plan, initial condition and 5 drivers, compile and steps.
 These runs read stores that held the whole rotated globe, as full faces; a run on a
-grid file reads only the window and its boundary tiles, so its start-up is shorter.
+grid file reads only the window and its boundary tiles, and has not been timed in this
+mode.
 
 | Window | Free | Replayed (analyses at +6, +12, +18 h) |
 |---|---|---|

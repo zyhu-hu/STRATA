@@ -31,7 +31,7 @@ HICCUP uses when it does not exist.
 Run from the repository root in an environment with conda-forge ``nco`` and
 ``tempest-remap``::
 
-    python scripts/ace/build_map.py --dst-scrip ne1024pg2_scrip.nc \\
+    PYTHONPATH=$PWD python scripts/ace/build_map.py --dst-scrip ne1024pg2_scrip.nc \\
         --src-scrip grid/scrip_ERA5_721x1440.nc --map map/map_721x1440_to_ne1024pg2.nc
 """
 from __future__ import annotations

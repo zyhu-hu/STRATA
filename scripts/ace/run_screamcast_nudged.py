@@ -109,6 +109,7 @@ from screamcast.vertical_interpolation import log_pressure_interpolate
 from screamcast.window import (
     WindowHaloPadding,
     WindowTileTopology,
+    check_stores_native,
     check_stores_on_grid,
 )
 from screamcast.zarr_writer import (
@@ -274,7 +275,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--ic-store",
         default=None,
         help=(
-            "Start from a one-frame IC store built by screamcast/initial_conditions/ "
+            "Start from a one-frame IC store built by scripts/ace/build_stores.py "
             "instead of SCREAM_MAIN_ZARR_PATH. Needs --correction none."
         ),
     )
@@ -888,13 +889,8 @@ def main() -> None:
     }
     if regional:
         check_stores_on_grid(window_grid.to_attrs(), store_attrs)
-    for path, attrs in store_attrs.items():
-        if not regional and ("window_tiles" in attrs or "rotation_center" in attrs):
-            raise ValueError(
-                f"{path} is a store of a regional window: a global run needs stores "
-                "on the native grid (build_stores.py --map); a window run takes its "
-                "grid file with --window-grid"
-            )
+    else:
+        check_stores_native(store_attrs)
 
     DistributedManager.initialize()
     dist_mgr = DistributedManager()

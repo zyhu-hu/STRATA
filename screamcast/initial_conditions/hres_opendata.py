@@ -54,7 +54,7 @@ def check_init(init: np.datetime64) -> None:
         raise ValueError(
             f"HRES init {init}: the open-data files are complete from {FIRST_INIT} on "
             "(forecasts from 2016 to 2022 are in WeatherBench2: "
-            "build_stores.py --source hres-forecast-wb2)"
+            "build_stores.py stores --source hres-forecast-wb2)"
         )
 
 

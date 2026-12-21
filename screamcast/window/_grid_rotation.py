@@ -136,12 +136,12 @@ class GridRotation:
         return cls(center=center, matrix=matrix)
 
     @classmethod
-    def from_attrs(cls, attrs: Mapping) -> GridRotation | None:
-        """The rotation recorded in a store's attributes (``to_attrs``); None for a
-        store on the native grid."""
+    def from_attrs(cls, attrs: Mapping) -> GridRotation:
+        """The rotation recorded in the attributes of a grid file or of a store on it
+        (``to_attrs``)."""
         found = _stored_rotation(attrs)
         if not found:
-            return None
+            raise ValueError(f"the attributes hold no rotation ({ROTATION_ATTRS})")
         lat0, lon0 = (float(v) for v in found["rotation_center"])
         matrix = np.asarray(found["rotation_matrix"], np.float64).reshape(3, 3)
         return cls(center=(lat0, lon0), matrix=matrix)

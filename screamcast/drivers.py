@@ -83,6 +83,9 @@ def resolve_drivers(
 def load_window_grid(path: str) -> WindowGrid:
     """The grid file of a window (``scripts/ace/build_stores.py grid``)."""
     root = zarr.open_group(path, mode="r")
+    missing = [name for name in GRID_FIELDS if name not in root]
+    if missing:
+        raise ValueError(f"{path} is not a window grid file: it has no {missing}")
     return WindowGrid.from_fields(
         root.attrs, {name: root[name][...] for name in GRID_FIELDS}
     )
@@ -101,11 +104,13 @@ def load_window_box(
     arrays = set(root.array_keys())
     channels = []
     for name in variables:
-        if name in arrays:
+        array, _, level = name.rpartition("_")
+        if name in arrays and root[name].ndim == 2:  # (time, column)
             values = root[name][0]
+        elif array in arrays and root[array].ndim == 3 and level.isdigit():
+            values = root[array][0, int(level)]  # (time, level, column)
         else:
-            array, _, level = name.rpartition("_")
-            values = root[array][0, int(level)]
+            raise ValueError(f"the store has no channel {name!r}")
         channels.append(np.asarray(values, np.float32).reshape(shape))
     return torch.from_numpy(np.stack(channels)).to(device)
 
