@@ -206,13 +206,10 @@ def test_isothermal_atmosphere_at_rest_gives_closed_form_ic():
     )
     vert = _toy_vert()
     emitted: dict[tuple[str, int], np.ndarray] = {}
-
-    def emit(name: str, j: int, field: torch.Tensor) -> None:
+    remap = partial(F.remap_horizontal, identity, rows_per_chunk=2)
+    for name, j, field in F.build_ic(era5, remap, torch.from_numpy(phis), vert, P0):
         assert (name, j) not in emitted
         emitted[name, j] = field.numpy()
-
-    remap = partial(F.remap_horizontal, identity, rows_per_chunk=2)
-    F.build_ic(era5, remap, torch.from_numpy(phis), vert, P0, emit)
 
     assert len(emitted) == len(VARS_3D) * NLEV_SUBSET + 2
     assert np.array_equal(emitted["ps", 0], ps)
@@ -300,15 +297,10 @@ def _identity_map(ncol: int) -> torch.Tensor:
 
 
 def _run_build_ic(era5: F.PressureLevelState, phis_dst: np.ndarray) -> dict:
-    emitted: dict = {}
-
-    def emit(name: str, j: int, field: torch.Tensor) -> None:
-        emitted[name, j] = field.numpy()
-
     ncol = phis_dst.size
     remap = partial(F.remap_horizontal, _identity_map(ncol), rows_per_chunk=2)
-    F.build_ic(era5, remap, torch.from_numpy(phis_dst), _toy_vert(), P0, emit)
-    return emitted
+    fields = F.build_ic(era5, remap, torch.from_numpy(phis_dst), _toy_vert(), P0)
+    return {(name, j): field.numpy() for name, j, field in fields}
 
 
 def test_build_ic_moves_ps_to_the_scream_surface_in_a_standard_atmosphere():

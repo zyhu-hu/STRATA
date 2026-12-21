@@ -151,9 +151,9 @@ def test_a_window_only_store_holds_nan_outside_its_box(
     zeros, written = np.zeros(NCOL), {}
     remapped = torch.from_numpy(statics["sgh30"] + 0.5)  # the complete build's field
 
-    def build_ic(state, remap, phis_dst, vert, p0, emit):
-        emit("T_2m", 0, remap(None)[0])
-        emit("ps", 0, phis_dst)
+    def build_ic(state, remap, phis_dst, vert, p0):
+        yield "T_2m", 0, remap(None)[0]
+        yield "ps", 0, phis_dst
 
     class Writer:
         def __init__(self, out, *args):

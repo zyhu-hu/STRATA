@@ -284,14 +284,14 @@ def main() -> None:
             ("coszr", compute_coszr(timestamp, lat_deg, lon_deg)),
         ):
             writer.submit(name, 0, arr)
-        build_ic(
+        for name, j, field in build_ic(
             hres,
             partial(remap_horizontal, remap, rows_per_chunk=args.rows_per_chunk),
             torch.from_numpy(statics["phis"]).to(device),
             vert,
             p0,
-            writer.submit,
-        )
+        ):
+            writer.submit(name, j, field)
         if device.type == "cuda":
             torch.cuda.synchronize()
         writer.close()

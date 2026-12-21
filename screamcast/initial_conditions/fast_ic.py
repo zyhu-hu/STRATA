@@ -85,7 +85,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -426,14 +426,13 @@ def build_ic(
     phis_dst: torch.Tensor,
     vert: dict[str, np.ndarray],
     p0: float,
-    emit: Callable[[str, int, torch.Tensor], None],
-) -> None:
-    """Run the HICCUP steps on device and ``emit(name, j, field)`` each output.
+) -> Iterator[tuple[str, int, torch.Tensor]]:
+    """Run the HICCUP steps on device and yield each output as ``(name, j, field)``.
 
     ``remap`` takes the (n_a, F) float32 source fields to (F, ncol) float32:
     ``remap_horizontal`` with a map file, or another interpolation to the columns.
-    3D outputs are emitted per output level ``j`` as (ncol,) float32; ``T_2m``
-    and ``ps`` are emitted with ``j = 0``. ``phis_dst`` is the float32 SCREAM
+    3D outputs are yielded per output level ``j`` as (ncol,) float32; ``T_2m``
+    and ``ps`` are yielded with ``j = 0``. ``phis_dst`` is the float32 SCREAM
     PHIS on device.
     """
     device = phis_dst.device
@@ -461,8 +460,8 @@ def build_ic(
     ps = adjust_surface_pressure(
         ps_era5, phis_era5, fields["T_mid"][-1], phis_dst, float(era5.plev_pa[-1])
     )
-    emit("T_2m", 0, t_2m)
-    emit("ps", 0, ps.float())
+    yield "T_2m", 0, t_2m
+    yield "ps", 0, ps.float()
 
     hyam, hybm, hyai, hybi = (
         vert[k].tolist() for k in ("hyam", "hybm", "hyai", "hybi")
@@ -483,15 +482,13 @@ def build_ic(
         if k % OUTPUT_STRIDE == OUTPUT_LEVEL0:
             j = (k - OUTPUT_LEVEL0) // OUTPUT_STRIDE
             z_mid = z_int + scale * torch.log(p_int_bot / st.p.clamp(min=1.0e-6))
-            emit("z_mid", j, z_mid.float())
+            yield "z_mid", j, z_mid.float()
             theta = potential_temperature(t.double(), st.p, p0)
-            emit("PotentialTemperature", j, theta.float())
-            emit("qv", j, qv.float())
+            yield "PotentialTemperature", j, theta.float()
+            yield "qv", j, qv.float()
             for name in ("U", "V", "omega"):
-                emit(
-                    name,
-                    j,
-                    interp_level(st, fields[name], p_source, log_p_source, False),
+                yield name, j, interp_level(
+                    st, fields[name], p_source, log_p_source, False
                 )
         z_int = z_int + scale * torch.log(p_int_bot / p_int_top)
         p_int_bot = p_int_top
@@ -701,14 +698,14 @@ def main() -> None:
         )
         for name, arr in (*statics.items(), ("coszr", coszr)):
             writer.submit(name, 0, arr)
-        build_ic(
+        for name, j, field in build_ic(
             era5,
             partial(remap_horizontal, remap, rows_per_chunk=args.rows_per_chunk),
             phis_dst,
             vert,
             p0,
-            writer.submit,
-        )
+        ):
+            writer.submit(name, j, field)
         torch.cuda.synchronize()
         stage("GPU remap and adjustments")
         if closing is not None:

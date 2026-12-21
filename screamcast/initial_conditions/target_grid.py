@@ -25,6 +25,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from itertools import chain
 
 import numpy as np
 import torch
@@ -245,18 +246,19 @@ def write_store(
     if attrs:  # consolidated by writer.close()
         zarr.open_group(out, mode="r+").attrs.update(attrs)
 
-    def emit(name: str, j: int, data: torch.Tensor) -> None:
+    static = {
+        **grid.statics,
+        "coszr": compute_coszr(valid, grid.lat_deg, grid.lon_deg),
+    }
+    phis_dst = torch.from_numpy(grid.statics["phis"]).to(device)
+    fields = chain(
+        ((name, 0, torch.from_numpy(arr)) for name, arr in static.items()),
+        build_ic(state, grid.remap, phis_dst, vert, p0),
+    )
+    for name, j, data in fields:
         if outside is not None and name not in ("lat", "lon"):
             data = data.to(device).masked_fill(outside, torch.nan)
         writer.submit(name, j, data)
-
-    for name, arr in (
-        *grid.statics.items(),
-        ("coszr", compute_coszr(valid, grid.lat_deg, grid.lon_deg)),
-    ):
-        emit(name, 0, torch.from_numpy(arr))
-    phis_dst = torch.from_numpy(grid.statics["phis"]).to(device)
-    build_ic(state, grid.remap, phis_dst, vert, p0, emit)
     if device.type == "cuda":
         torch.cuda.synchronize()
     writer.close()
