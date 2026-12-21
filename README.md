@@ -279,8 +279,8 @@ bit on ten cases apart from last-bit differences; its GPU steps for one store (a
 
 Each store holds one time; its `initial_time` attribute is the valid time. The initial
 condition is one store (`--ic-store`), the driver one store per driver time
-(`--driver-stores`, every 6 h to the end of the run). `scripts/ace/build_stores.py`
-builds one store per lead ([`docs/initial_conditions.md`](docs/initial_conditions.md)).
+(`--driver-stores`, every 6 h to the end of the run). `scripts/ace/build_stores.py
+stores` builds one store per lead ([`docs/initial_conditions.md`](docs/initial_conditions.md)).
 
 | `--source` | Dates | Lead-0 store (initial condition) | Later stores (drivers) |
 |---|---|---|---|
@@ -293,39 +293,42 @@ A run from an HRES forecast starts at `init` and uses nothing known after it: it
 forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known after the
 start, so a replay to them is a hindcast pulled toward the observed weather.
 
-A global run takes native-grid stores (`--map`), a regional window stores on a grid
-rotated to put its center mid-face (`--center=LAT,LON`, see 2. below); every source
-builds both, so HRES analyses or ERA5 can drive a window too. For Hurricane Kirk, the
-HRES forecast of 2024-10-02 12 UTC to +24 h, for a window centered on 19.14 N 45 W:
+A global run takes stores on the native grid (`--map`). A regional window takes stores
+that hold only its own points: those of its *grid file*, which is built once per region
+(see 2. below) and holds the window's positions and static fields. Every source builds
+both kinds, so HRES analyses or ERA5 can drive a window too. For Hurricane Kirk, a
+4 x 4-tile window centered on 19.14 N 45 W and the HRES forecast of 2024-10-02 12 UTC to
++24 h on it:
 
 ```bash
-python scripts/ace/build_stores.py \
-  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
+python scripts/ace/build_stores.py grid \
   --center=19.1417,-45.0 --window-tiles 4,4 --tile-size 128 \
-  --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
-  --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
-  --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
+  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scrip "$AUX_DATA_ROOT/ne1024pg2_scrip.nc" \
+  --phis "$WORK/scream_phis.zarr" --scream-ref "$WORK/scream_static" \
+  --out "$WORK/kirk_grid.zarr"
+
+python scripts/ace/build_stores.py stores \
+  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
+  --grid "$WORK/kirk_grid.zarr" --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
+  --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
-`--window-tiles 4,4 --tile-size 128` keeps only what that window reads, the window and
-its boundary tiles, and NaN elsewhere: the stores serve any window that fits inside it
-([`docs/window.md`](docs/window.md#driver-stores)). For a global run give
-`--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` in place of `--center` and leave out
-`--window-tiles` (5 native-grid stores took about 2 minutes on one GPU with the downloads;
-5 `--center` stores about 2.5 minutes with the files already cached). `--cache` sets
-earth2studio's cache, `EARTH2STUDIO_CACHE`.
+Another date on the same window repeats only the second command. For a global run give
+`--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` with `--phis`, `--latlon` and
+`--scream-ref` in place of `--grid` (5 native-grid stores took about 2 minutes on one
+GPU with the downloads). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE`.
 
 ### 2. Domain: the globe or a window
 
 - **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3`. A 24 h run takes about 1 to
   1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
-- **Window**: `--window-tiles N,M` predicts only N x M tiles of 128 px (about 600 km
-  each) centered on the `--center` of the stores, N rows south to north and M columns
-  west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The stores'
+- **Window**: `--window-grid GRID` predicts only the N x M tiles of 128 px (about
+  600 km each) of the grid file, centered on its `--center`, N rows south to north and
+  M columns west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The
   grid is rotated so that the window sits in the middle of a cube face wherever it is.
   The window's edge is a one-tile frame of boundary tiles that follows the driver's
-  large-scale change, so a window started from a store needs driver stores
-  (`--driver-stores`). A 24 h
+  large-scale change, so a window needs driver stores (`--driver-stores`), built on
+  its grid file like its initial condition. A 24 h
   run takes about 5 minutes for a 4 x 4 window and about 6 minutes for an 8 x 4 window
   on one node of 8 H100 GPUs, start-up included.
 
@@ -345,12 +348,12 @@ earth2studio's cache, `EARTH2STUDIO_CACHE`.
 
 | | Globe | Window |
 |---|---|---|
-| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --window-tiles N,M` |
-| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --window-tiles N,M --replay` |
+| Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --window-grid GRID` |
+| Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --window-grid GRID --replay` |
 
 `IC` is the initial-condition store and `D...` the driver stores, in any order; with an
 HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included. A
-window's stores must all be built with the same `--center`; a global run needs native
+window's stores must all be built on its grid file; a global run needs native
 stores.
 
 ### 4. Run
@@ -364,7 +367,7 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
-  --window-tiles 4,4 --replay \
+  --window-grid "$WORK/kirk_grid.zarr" --replay \
   --forecast-model screamcast --correction none --n-steps 144 --output-steps 6 \
   --tile-size 128 --halo-width 16 --halo-adjoint --no-halo-adjoint-cross-face \
   --tile-jitter 4 --tile-jitter-mode cycle16 --inference-batch-size 1 \
@@ -379,7 +382,7 @@ globe use native stores, add `--sht-omega-lmax 3` and run on more GPUs (`srun --
 --ntasks-per-node=8 python ...`). The output is laid out as in
 [Forecast output](#forecast-output), with NaN outside a window (whose regional means are
 off unless `--regional-averages` is given); a window's output holds the true lat/lon of
-every point of the rotated grid. The log has one line per analysis with the size of the
+the window and its boundary tiles. The log has one line per analysis with the size of the
 increment.
 
 The data keep their own licences: credit ECMWF or Copernicus as [License](#license)
@@ -387,7 +390,7 @@ says.
 
 More in `docs/`: [initial_conditions.md](docs/initial_conditions.md) (inputs, the
 HICCUP port and its validation), [window.md](docs/window.md)
-(the window, the rotated grid, the boundary, driver stores) and [replay.md](docs/replay.md) (the
+(the window, its grid file, the boundary, its stores) and [replay.md](docs/replay.md) (the
 method, the drivers, timings, limitations). No forecast skill has been measured yet.
 
 ## Training

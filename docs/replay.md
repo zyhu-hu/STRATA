@@ -73,12 +73,12 @@ pixels.
 ## Drivers
 
 The drivers are full-resolution one-frame stores, one per driver time (about 9 GB each
-on the native grid, about 16 GB on a rotated grid), built beforehand with the same steps as the initial condition (`fast_ic.build_ic`; see
+on the native grid; a window's hold only its own points), built beforehand with the same steps as the initial condition (`fast_ic.build_ic`; see
 [initial_conditions.md](initial_conditions.md) for the map, statics and L128 file).
 `--driver-stores` takes them in any order; their `initial_time` attributes are the valid
 times. The replay uses each only as 8 x 8-block means at its analysis hours.
 
-**Forecast or analysis.** `scripts/ace/build_stores.py` builds one store per lead
+**Forecast or analysis.** `scripts/ace/build_stores.py stores` builds one store per lead
 of one HRES *forecast*, the one started at `--init`. Its lead 0 is the HRES analysis
 at `init`, and that store is the initial condition. The driver at +6 h, +12 h, ... is
 that forecast's +6 h, +12 h, ... lead, not the HRES analysis at those times. A replayed
@@ -99,34 +99,41 @@ with `w` and surface pressure (checked on 2026-11-24). The 2023 HRES files at 0.
 levels, no `w`) are not a source.
 
 A global run takes stores on the native grid (`--map`, the ERA5-to-ne1024pg2 map); a
-window takes stores on a grid rotated to the window's center (`--center=LAT,LON`, see
-[window.md](window.md#the-rotated-grid)). A replayed window over
+window takes stores on the points of its grid file (`--grid`, see
+[window.md](window.md#the-grid-file)). A replayed window over
 Hurricane Kirk:
 
 ```bash
-python scripts/ace/build_stores.py \
+python scripts/ace/build_stores.py grid \
+  --center=19.1417,-45.0 --window-tiles 4,4 --tile-size 128 \
+  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scrip "$AUX_DATA_ROOT/ne1024pg2_scrip.nc" \
+  --phis "$WORK/scream_phis.zarr" --scream-ref "$WORK/scream_static" \
+  --out "$WORK/kirk_grid.zarr"
+
+python scripts/ace/build_stores.py stores \
   --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
-  --center=19.1417,-45.0 --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
-  --phis "$WORK/scream_phis.zarr" --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" \
-  --scream-ref "$WORK/scream_static" --vert "$WORK/vert_coord_E3SM_L128.nc"
+  --grid "$WORK/kirk_grid.zarr" --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
+  --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
 ```bash
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --run-name kirk_window_replay \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
+  --window-grid "$WORK/kirk_grid.zarr" --tile-size 128 \
   --ic-store "$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr" \
   --driver-stores "$WORK"/ics/scream_hiccup_ne1024pg2_kirk_f0*.zarr \
-  --window-tiles 4,4 --replay \
+  --replay \
   ... (the other options of the README's command)
 ```
 
-For a global run build the stores with `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"`
-in place of `--center` and leave out `--window-tiles`.
+For a global run build the stores with `--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"`,
+`--phis`, `--latlon` and `--scream-ref` in place of `--grid`, and leave out
+`--window-grid`.
 
-With neither `--ic-store` nor `--driver-stores`, the run starts from and is driven by
-the SCREAM run in `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours`: a replay toward
-a known truth.
+A global run with neither `--ic-store` nor `--driver-stores` starts from and is driven
+by the SCREAM run in `SCREAM_MAIN_ZARR_PATH`, every `--driver-every-hours`: a replay
+toward a known truth.
 
 The run is not bitwise reproducible on GPU: on a native-grid Helene window (H100,
 2026-11-19) two runs from the same stores differed by 0.8 m/s in `U` at +24 h.

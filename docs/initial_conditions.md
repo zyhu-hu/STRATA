@@ -25,7 +25,7 @@ stores is in the two scripts.
 | `scripts/ace/build_map.py` | Builds (in parallel) or reuses the ERA5 721x1440 to ne1024pg2 `fv2fv_flx --lrg2sml` map |
 | `screamcast/initial_conditions/fast_ic.py` | The HICCUP steps (`build_ic`) |
 | `screamcast/initial_conditions/hres_ic.py`, `hres_opendata.py` | HRES fields from WeatherBench2 and from ECMWF open data in the layout the steps take, with the surface geopotential |
-| `screamcast/initial_conditions/target_grid.py` | The native or rotated grid of a store, `coszr`, the columns of a window-only store |
+| `screamcast/initial_conditions/target_grid.py` | The points of a store: the native grid or the grid of a regional window; `coszr` |
 | `screamcast/initial_conditions/layout.py` | Grid and level constants, Zarr variable lists, the store name |
 
 Run the scripts from the repository root once the package is installed (see the
@@ -37,7 +37,7 @@ README's Setup).
 |---|---|
 | ERA5 | ARCO `gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3`, read over HTTPS. **37 pressure levels** (1-1000 hPa), 0.25 deg 721x1440, north-to-south, starting at Greenwich. Time index is hours since 1900-01-01. |
 | SCREAM `phis`, `sgh30`, `landfrac` | The `phis`, `sgh30` and `landfrac` arrays of the [nvidia/STRATA-SCREAM-sdy1](https://huggingface.co/datasets/nvidia/STRATA-SCREAM-sdy1) dataset (about 60 MB together; see below). |
-| Map | `map_721x1440_to_ne1024pg2.nc` (3.2 GB), `ncremap -a fv2fv_flx --lrg2sml` from the ERA5 grid to ne1024pg2, with a `.command.txt` sidecar next to it. Build it once with `build_map.py`, about 30 min on 72 cores (see [Map](#map)). `build_stores.py` only reads it (`--map`); stores on a rotated grid (`--center`) do not use it. |
+| Map | `map_721x1440_to_ne1024pg2.nc` (3.2 GB), `ncremap -a fv2fv_flx --lrg2sml` from the ERA5 grid to ne1024pg2, with a `.command.txt` sidecar next to it. Build it once with `build_map.py`, about 30 min on 72 cores (see [Map](#map)). `build_stores.py` only reads it (`--map`); stores of a regional window (`--grid`) do not use it. |
 | ne1024pg2 SCRIP | `ne1024pg2_scrip.nc`, the destination grid for the map (`grid_size = 25165824`) |
 | lat/lon | `latlon_ne1024pg2.nc`, NetCDF with `lat`/`lon` on `ncol`. They are written to the Zarr as stored, and `coszr` is computed from them in degrees (converted first when the `lat` units start with `rad`; the scripts stop if the result is not a latitude). `generate_all.sh` writes degrees. |
 | L128 coordinate | HICCUP `files_vert/vert_coord_E3SM_L128.nc` (8 KB; see below) |
@@ -113,7 +113,7 @@ An existing map is reused when its `.command.txt` sidecar is next to it
 
 ## ERA5 initial conditions
 
-`build_stores.py --source era5` reads the hours `--init` + each of `--leads`
+`build_stores.py stores --source era5` reads the hours `--init` + each of `--leads`
 from the ARCO ERA5 store and writes one Zarr IC per lead to
 `<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr` (`LLL` is the lead
 in hours). It needs a CUDA GPU with about 50 GB of memory and the STRATA
@@ -125,7 +125,7 @@ file from [Inputs](#inputs).
 docker run --rm --gpus all --ipc=host --user "$(id -u):$(id -g)" \
   -v "$PWD:$PWD" -v "$WORK:$WORK" -w "$PWD" -e PYTHONPATH="$PWD" \
   strata \
-  python scripts/ace/build_stores.py --source era5 \
+  python scripts/ace/build_stores.py stores --source era5 \
     --init 2017-09-14T00 --leads 0 108 --tag-prefix maria \
     --out-dir "$WORK/ics" \
     --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" \
@@ -224,7 +224,7 @@ of zstd at the stores' compression level.
 
 ## HRES initial conditions
 
-`build_stores.py --source hres-analysis` runs the same `fast_ic.build_ic` HICCUP
+`build_stores.py stores --source hres-analysis` runs the same `fast_ic.build_ic` HICCUP
 steps on the ECMWF HRES
 0-h analysis from WeatherBench2 `hres_t0` (2016-2022, every 6 h, 0.25 deg, 13
 levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
@@ -255,9 +255,9 @@ levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
   holds the 00 and 12 UTC HRES forecasts at 0.25 deg with omega on the same 13
   levels; `build_stores.py` (default `--source`, via earth2studio) builds one store
   per lead from it, and lead 0 is the analysis (see [window.md](window.md#driver-stores)).
-  With `--center=LAT,LON` in place of `--map` it builds any source's stores on the
-  rotated grid of a regional window (bilinear from the 0.25 deg grid, statics from the
-  nearest native point; see [window.md](window.md#the-rotated-grid)).
+  With `--grid GRID` in place of `--map` it builds any source's stores on the points
+  of a regional window only (bilinear from the 0.25 deg grid, statics from the grid
+  file; see [window.md](window.md#the-grid-file)).
   Earlier open data (0.4 deg in 2023, then 0.25 deg files without four of the levels
   and omega until 2024-03-05 00 UTC) is refused.
 - **Licence.** The HRES data, from WeatherBench2 and from open data, are ECMWF's
@@ -267,7 +267,7 @@ levels from 50 to 1000 hPa) for the whole globe. It runs on one GPU, or with
 Run it in the STRATA Docker image as for ERA5:
 
 ```bash
-python scripts/ace/build_stores.py --source hres-analysis \
+python scripts/ace/build_stores.py stores --source hres-analysis \
   --device cpu --init 2022-09-26T12 --leads 0 \
   --tag-prefix 2022092612_ian_post_hres --out-dir "$WORK/ics" \
   --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
