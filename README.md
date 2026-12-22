@@ -222,7 +222,9 @@ diagnostic output and does not feed back into the forecast.
 The forecast is written to the Zarr store `$OUTPUT`, and area-weighted
 regional means (global, land, ocean, tropics, extratropics) of every output
 channel to `${OUTPUT}_regional_averages.nc` (`--no-zarr-output` writes only
-the latter; off by default for a regional window). Arrays in the store are `(time, step, face, x, y)` for 2-D fields
+the latter). A run on a regional window (`--window-grid`, below) does not write
+the means file unless `--regional-averages` is given.
+Arrays in the store are `(time, step, face, x, y)` for 2-D fields
 and `(time, step, level, face, x, y)` for 3-D fields, on the six
 2048 × 2048 cube faces:
 
@@ -255,50 +257,52 @@ check with the same model settings (eager, regional means only; setup in
 STRATA can also forecast real weather. The run starts from a SCREAM initial condition
 built from ERA5 or the ECMWF HRES analysis; it can run on the globe or on a regional
 window; and it can run freely or keep its large scales on a driver forecast (*replay*).
-The initial condition and the drivers are built beforehand as full-resolution one-frame
-stores; then four choices and one command make a run.
+
+The initial condition and the drivers are built beforehand as *stores*: Zarr stores
+that each hold the full-resolution SCREAM state at one time. Two scripts do the work,
+in three steps:
+
+| Step | Command | When |
+|---|---|---|
+| 1. Grid file | `scripts/ace/build_stores.py grid` | once per region, for a window only |
+| 2. Stores | `scripts/ace/build_stores.py stores` | once per date |
+| 3. Run | `scripts/ace/run_screamcast_nudged.py` | |
+
+Each section below names the options of its own command. Run the commands in the shell
+of [Forecast](#forecast) (`PYTHONPATH` and `AUX_DATA_ROOT` set; `SCREAM_MAIN_ZARR_PATH`
+is not needed), with a directory for the inputs, grid files and stores:
+
+```bash
+export WORK=/path/to/scratch
+```
 
 ### One-time setup
 
-The initial condition follows the E3SM [HICCUP](https://github.com/E3SM-Project/HICCUP)
-steps (conservative remap, surface pressure adjusted to the SCREAM topography, vertical
-remap to L128); `screamcast/initial_conditions/fast_ic.py` is a torch port of them
-(HICCUP is BSD-3-licensed; its notice is kept in the file) that matched HICCUP bit for
-bit on ten cases apart from last-bit differences; its GPU steps for one store (about
-9 GB) take about 20 s. It needs, once:
+The stores are built with the steps of E3SM's
+[HICCUP](https://github.com/E3SM-Project/HICCUP): horizontal remap, surface pressure
+adjusted to the SCREAM topography, vertical remap to L128.
+`screamcast/initial_conditions/fast_ic.py` is a torch port of them. HICCUP is
+BSD-3-licensed and its notice is kept in the file. On ten cases the port matched HICCUP
+bit for bit apart from last-bit differences. Its GPU steps take about 20 s for one
+native-grid store (about 9 GB).
 
-- the SCREAM `phis`, `sgh30` and `landfrac` arrays from `nvidia/STRATA-SCREAM-sdy1`
-  (about 60 MB);
-- the L128 coordinate file from HICCUP (8 KB);
-- the ERA5 to ne1024pg2 remap map (3.2 GB): `scripts/ace/build_map.py` builds it in
-  about 30 min on 72 cores and needs conda-forge `nco` and `tempest-remap`.
+Put these files in `$WORK` once
+([`docs/initial_conditions.md`](docs/initial_conditions.md#inputs) has the commands):
 
-[`docs/initial_conditions.md`](docs/initial_conditions.md#inputs) has the commands.
+| File in `$WORK` | What it is | Needed for |
+|---|---|---|
+| `scream_phis.zarr` and `scream_static/` (`sgh30.zarr`, `landfrac.zarr`), about 60 MB | SCREAM's `phis`, `sgh30` and `landfrac` as Zarr arrays, from `nvidia/STRATA-SCREAM-sdy1` (the `.npy` files in `AUX_DATA_ROOT` are the model's copy) | a grid file; global stores |
+| `vert_coord_E3SM_L128.nc`, 8 KB | the L128 coordinate file from HICCUP | all stores |
+| `map/map_721x1440_to_ne1024pg2.nc`, 3.2 GB | the remap map from the 0.25 degree grid of ERA5 and HRES to ne1024pg2; `scripts/ace/build_map.py` builds it in about 30 min on 72 cores and needs conda-forge `nco` and `tempest-remap` | global stores only |
 
-### 1. Date and data source: build the stores
+A window needs no map: its stores are interpolated to its own points.
 
-Each store holds one time; its `initial_time` attribute is the valid time. The initial
-condition is one store (`--ic-store`), the driver one store per driver time
-(`--driver-stores`, every 6 h to the end of the run). `scripts/ace/build_stores.py
-stores` builds one store per lead ([`docs/initial_conditions.md`](docs/initial_conditions.md)).
+### 1. Region: build the grid file (window only)
 
-| `--source` | Dates | Lead-0 store (initial condition) | Later stores (drivers) |
-|---|---|---|---|
-| `hres-forecast` (default) | 00 and 12 UTC HRES forecasts from 2024-03-05 12 UTC (ECMWF open data) | the HRES analysis at `--init` | the same forecast's +6 h, +12 h, ... leads |
-| `hres-forecast-wb2` | the same, 2016-01-01 to 2023-01-10 12 UTC (WeatherBench2 `hres`) | the same | the same |
-| `hres-analysis` | HRES analyses every 6 h, 2016-2022 (WeatherBench2 `hres_t0`) | the HRES analysis | the analyses at those times |
-| `era5` | any hour (ARCO ERA5) | ERA5 at that hour | ERA5 at those hours |
-
-A run from an HRES forecast starts at `init` and uses nothing known after it: it is a
-forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known after the
-start, so a replay to them is a hindcast pulled toward the observed weather.
-
-A global run takes stores on the native grid (`--map`). A regional window takes stores
-that hold only its own points: those of its *grid file*, which is built once per region
-(see 2. below) and holds the window's positions and static fields. Every source builds
-both kinds, so HRES analyses or ERA5 can drive a window too. For Hurricane Kirk, a
-4 x 4-tile window centered on 19.14 N 45 W and the HRES forecast of 2024-10-02 12 UTC to
-+24 h on it:
+A global run skips this step. A window is N x M tiles around a center, inside a frame
+of boundary tiles one tile wide. Its *grid file* holds the positions and static fields
+of the window and its boundary tiles. The grid is rotated so that the window sits in
+the middle of a cube face wherever it is. For a 4 x 4-tile window on Hurricane Kirk:
 
 ```bash
 python scripts/ace/build_stores.py grid \
@@ -306,77 +310,127 @@ python scripts/ace/build_stores.py grid \
   --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scrip "$AUX_DATA_ROOT/ne1024pg2_scrip.nc" \
   --phis "$WORK/scream_phis.zarr" --scream-ref "$WORK/scream_static" \
   --out "$WORK/kirk_grid.zarr"
-
-python scripts/ace/build_stores.py stores \
-  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
-  --grid "$WORK/kirk_grid.zarr" --out-dir "$WORK/ics" --cache "$WORK/e2s_cache" \
-  --vert "$WORK/vert_coord_E3SM_L128.nc"
 ```
 
-Another date on the same window repeats only the second command. For a global run give
-`--map "$WORK/map/map_721x1440_to_ne1024pg2.nc"` with `--phis`, `--latlon` and
-`--scream-ref` in place of `--grid` (one native-grid ERA5 store took about 30 s on one
-GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE`.
+- `--center=LAT,LON`: the window's center in degrees (here 19.14 N, 45 W). Write it
+  with `=`, so that a negative latitude is not read as an option.
+- `--window-tiles N,M`: N rows (south to north) by M columns (west to east) of tiles.
+  N x M must be a multiple of the number of GPUs of the run.
+- `--tile-size`: the pixels on a tile's side. It must be the run's `--tile-size`, 128
+  in this README; the default is 512. A 128 px tile is about 600 km wide, and N and M
+  can each be 1 to 14 (8 x 8 tiles are about 5,000 km across).
 
-### 2. Domain: the globe or a window
+This took 15 s on one GPU and wrote 7 MB. [`docs/window.md`](docs/window.md) has the
+details.
 
-The options named in this section and the next are options of the run command,
-`scripts/ace/run_screamcast_nudged.py`, unless another command is named. Section 4
-shows the whole command.
+### 2. Date and data source: build the stores
 
-- **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3` to the run command. A 24 h run
-  takes about 1 to 1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
-- **Window**: add `--window-grid GRID` to the run command. `GRID` is the path of the
-  region's grid file: the `--out` of `build_stores.py grid` in section 1
-  (`$WORK/kirk_grid.zarr`). The run predicts only the window that file describes.
+`build_stores.py stores` writes one store per lead of `--leads`: the state at `--init`
+plus that many hours, in
+`<out-dir>/scream_hiccup_ne1024pg2_<tag-prefix>_f<LLL>.zarr` (`LLL` is the lead in
+hours, three digits). The run takes the lead-0 store as its initial condition and the
+stores of all leads as its drivers. `--source` chooses the data:
 
-  The run command has no option for where the window is or how large it is. Both are
-  fixed when the grid file is built, by two options of `build_stores.py grid`:
-  - `--center=LAT,LON` is the window's center;
-  - `--window-tiles N,M` is its size: N rows (south to north) by M columns (west to
-    east) of 128 px tiles, about 600 km each, 1 to 14 each. 8 x 8 tiles are about
-    5,000 km across.
+| `--source` | `--init` | Lead-0 store | Later leads |
+|---|---|---|---|
+| `hres-forecast` (default) | 00 and 12 UTC HRES forecasts from 2024-03-05 12 UTC (ECMWF open data) | the HRES analysis at `--init` | the same forecast's leads, every 3 h to +144 h and every 6 h to +240 h |
+| `hres-forecast-wb2` | the same, 2016-01-01 to 2023-01-10 12 UTC (WeatherBench2 `hres`) | the same | the same, every 6 h to +240 h |
+| `hres-analysis` | 2016-2022 (WeatherBench2 `hres_t0`) | the HRES analysis at `--init` | the HRES analyses at those times (the store has one every 6 h) |
+| `era5` | any hour (ARCO ERA5) | ERA5 at `--init` | ERA5 at those times |
 
-  The grid is rotated so that the window sits in the middle of a cube face wherever it
-  is. Around the window is a frame of boundary tiles, one tile wide, that follows the
-  driver's large-scale change, so a window run needs driver stores (`--driver-stores`
-  on the run command). The initial condition and the drivers must be built on the same
-  grid file (`build_stores.py stores --grid GRID`, section 1). A 24 h run takes about
-  5 minutes for a 4 x 4 window and about 6 minutes for an 8 x 4 window on one node of
-  8 H100 GPUs, start-up included.
+A run from an HRES forecast starts at `--init` and uses nothing known after it: it is a
+forecast, the HRES forecast downscaled by STRATA. Analyses and ERA5 are known after the
+start, so a replay to them is a hindcast pulled toward the observed weather.
 
-### 3. Free rollout or replay
+For the window of step 1, the HRES forecast of 2024-10-02 12 UTC to +24 h:
 
-- **Free**: after the initial condition STRATA runs on its own (in a window, only the
-  boundary tiles are driven).
-- **Replay** (`--replay`): every 6 hours the scales above about 250 km are pulled to the
-  driver and the scales below stay STRATA's. The difference between the driver and the
-  run, averaged on 40 km blocks and low-passed on the sphere, is added over the 6 hours
-  centered on that time (an incremental analysis update). A 24 h run is replayed at +6,
-  +12 and +18 h; to replay at +24 h too, build drivers to +30 h (`--leads 0 6 12 18 24
-  30`) and run 27 h (`--n-steps 162`). Tuning:
-  `--replay-every-hours` (6), `--replay-ell-half` (160, the scale where the increment is
-  halved, about 250 km), `--replay-vars` (default all seven model inputs) and
-  `--replay-level-ramp 800,900` (leave the boundary layer free).
+```bash
+python scripts/ace/build_stores.py stores \
+  --init 2024-10-02T12 --leads 0 6 12 18 24 --tag-prefix kirk \
+  --grid "$WORK/kirk_grid.zarr" --vert "$WORK/vert_coord_E3SM_L128.nc" \
+  --out-dir "$WORK/ics" --cache "$WORK/e2s_cache"
+```
 
-The run command's options for the four combinations:
+This writes `$WORK/ics/scream_hiccup_ne1024pg2_kirk_f000.zarr` to `..._kirk_f024.zarr`.
+With `--grid` a store holds only the points of the grid file: 5 stores of this window
+are 1.8 GB and took 28 s from WeatherBench2. Another date on the same window repeats
+only this command, and every source can be built on a grid file.
+
+For a global run, give the native grid's inputs in place of `--grid`:
+
+```bash
+  --map "$WORK/map/map_721x1440_to_ne1024pg2.nc" --phis "$WORK/scream_phis.zarr" \
+  --latlon "$AUX_DATA_ROOT/latlon_ne1024pg2.nc" --scream-ref "$WORK/scream_static"
+```
+
+One native-grid ERA5 store (about 9 GB) took about 30 s on one GPU with the download.
+
+Both `build_stores.py` commands run on one GPU, or on the CPU with `--device cpu`
+(slower); a native-grid store needs about 50 GB of GPU memory. `stores` downloads the
+source data, so it needs internet access. `--cache` is where earth2studio keeps the
+downloads (`EARTH2STUDIO_CACHE`; by default under the home directory).
+
+### 3. Run: globe or window, free or replay
+
+The run command is that of [Forecast](#forecast), with the options of this table in
+place of `--initial-time`:
 
 | | Globe | Window |
 |---|---|---|
 | Free | `--ic-store IC` | `--ic-store IC --driver-stores D... --window-grid GRID` |
 | Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --window-grid GRID --replay` |
 
-`IC` is the initial-condition store and `D...` the driver stores, in any order; with an
-HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included. `GRID`
-is the window's grid file. A window's stores must all be built on its grid file; a
-global run needs native stores.
+- `IC` is the lead-0 store of step 2.
+- `D...` are the stores of all leads, in any order. The lead-0 store may be left out:
+  the initial condition stands for it.
+- `GRID` is the grid file of step 1.
 
-### 4. Run
+A window's stores must all be built on its grid file. A global run needs native-grid
+stores.
 
-A replayed 24 h window of 4 x 4 tiles over Hurricane Kirk from the HRES forecast of
-2024-10-02 12 UTC (the stores built above), on one node of 8 GPUs:
+**Globe or window**
+
+- **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3`. A 24 h run takes about 1 to
+  1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
+- **Window** (`--window-grid GRID`): the run predicts only the window. The boundary
+  tiles follow the driver's large-scale change, so a window always needs
+  `--driver-stores`, with leads to the end of the run. The run's `--tile-size` must be
+  the grid file's, and the number of GPUs must divide N x M. `--sht-omega-lmax` is a
+  global filter: a window run switches it off with a warning. On one node of 8 H100
+  GPUs a 24 h run of a 4 x 4 window took about 5 minutes free and 5.5 minutes replayed
+  (8 x 4: 6 and 7.5 minutes), start-up included. These were timed with stores that held
+  whole cube faces, before grid files; a run on a grid file reads less and has not been
+  timed.
+
+**Free or replay**
+
+- **Free**: after the initial condition STRATA runs on its own (in a window, only the
+  boundary tiles are driven).
+- **Replay** (`--replay`): every 6 hours the scales above about 250 km are pulled to the
+  driver and the scales below stay STRATA's. The difference between the driver and the
+  run, averaged on 40 km blocks and low-passed on the sphere, is added over the 6 hours
+  centered on that time (an incremental analysis update). A 24 h run with drivers to
+  +24 h is replayed at +6, +12 and +18 h, and its last 3 hours are free. To replay at
+  +24 h too, run 27 h (`--n-steps 162`); a window then needs drivers to +30 h
+  (`--leads 0 6 12 18 24 30`) for its boundary tiles. Replay options
+  ([`docs/replay.md`](docs/replay.md)):
+  - `--replay-every-hours` (default 6): the hours between two pulls;
+  - `--replay-ell-half` (default 160): the spherical-harmonic degree at which the
+    increment is halved, about 250 km;
+  - `--replay-vars` (default all seven model inputs,
+    `U,V,PotentialTemperature,qv,z_mid,omega,T_2m`): the variables that are pulled;
+  - `--replay-level-ramp PFULL,PZERO` (default off): with `800,900` the increment is
+    whole at pressures up to 800 hPa and zero from 900 hPa down, which leaves the
+    boundary layer free.
+
+### 4. Example: a replayed window
+
+A replayed 24 h run of the Kirk window from the stores of step 2, on one node of 8
+GPUs. An existing store at `$OUTPUT` is replaced without a warning, so give each run
+its own path:
 
 ```bash
+export OUTPUT=/path/to/output/kirk_replay.zarr
 torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   --run-name kirk_replay \
   --checkpoint $AUX_DATA_ROOT/checkpoints/strata_v1.pth \
@@ -391,13 +445,15 @@ torchrun --nproc_per_node=8 scripts/ace/run_screamcast_nudged.py \
   $OUTPUT
 ```
 
-A replayed 4 x 4-tile window took about 5.5 minutes, start-up and reading the stores
-included. For the other cells of the table, change the flags it names; on the
-globe use native stores, add `--sht-omega-lmax 3` and run on more GPUs (`srun --nodes=2
---ntasks-per-node=8 python ...`). The output is laid out as in
-[Forecast output](#forecast-output), with NaN outside a window (whose regional means are
-off unless `--regional-averages` is given); a window's output holds the true lat/lon of
-the window and its boundary tiles.
+For the other cells of the table, change the options it names. On the globe, use
+native-grid stores, add `--sht-omega-lmax 3` and run on more GPUs, as
+[`slurm/submit_inference.sh`](slurm/submit_inference.sh) does on two nodes of 8.
+
+The output is laid out as in [Forecast output](#forecast-output). A window's store
+keeps the six global faces: only the window's cells are written and the rest is NaN.
+Its `lat` and `lon` are the true positions on the window and its boundary tiles, and
+its attributes `window`, `window_tiles` and `tile_size` say where the window is. A
+window run writes no regional means unless `--regional-averages` is given.
 
 The data keep their own licences: credit ECMWF or Copernicus as [License](#license)
 says.
