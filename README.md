@@ -322,15 +322,22 @@ GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE
 
 - **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3`. A 24 h run takes about 1 to
   1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
-- **Window**: `--window-grid GRID` predicts only the N x M tiles of 128 px (about
-  600 km each) of the grid file, centered on its `--center`, N rows south to north and
-  M columns west to east, 1 to 14 each (an 8 x 8 window is about 5,000 km across). The
-  grid is rotated so that the window sits in the middle of a cube face wherever it is.
-  The window's edge is a one-tile frame of boundary tiles that follows the driver's
-  large-scale change, so a window needs driver stores (`--driver-stores`), built on
-  its grid file like its initial condition. A 24 h
-  run takes about 5 minutes for a 4 x 4 window and about 6 minutes for an 8 x 4 window
-  on one node of 8 H100 GPUs, start-up included.
+- **Window**: `--window-grid GRID`, where `GRID` is the path of the region's grid file,
+  the one `build_stores.py grid` wrote to `--out` (`$WORK/kirk_grid.zarr` above). The
+  run predicts only the window that file describes. Where the window is and how large
+  it is are set when the grid file is built, not at run time:
+  - `--center=LAT,LON` is the window's center;
+  - `--window-tiles N,M` is its size: N rows (south to north) by M columns (west to
+    east) of 128 px tiles, about 600 km each, 1 to 14 each. 8 x 8 tiles are about
+    5,000 km across.
+
+  The grid is rotated so that the window sits in the middle of a cube face wherever it
+  is. Around the window is a frame of boundary tiles, one tile wide, that follows the
+  driver's large-scale change, so a window run needs driver stores (`--driver-stores`).
+  The initial condition and the drivers must be built on the same grid file
+  (`build_stores.py stores --grid GRID`). A 24 h run takes about 5 minutes for a 4 x 4
+  window and about 6 minutes for an 8 x 4 window on one node of 8 H100 GPUs, start-up
+  included.
 
 ### 3. Free rollout or replay
 
@@ -352,9 +359,9 @@ GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE
 | Replay | `--ic-store IC --driver-stores D... --replay` | `--ic-store IC --driver-stores D... --window-grid GRID --replay` |
 
 `IC` is the initial-condition store and `D...` the driver stores, in any order; with an
-HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included. A
-window's stores must all be built on its grid file; a global run needs native
-stores.
+HRES forecast, `IC` is the lead-0 store and `D...` all leads, lead 0 included. `GRID`
+is the window's grid file. A window's stores must all be built on its grid file; a
+global run needs native stores.
 
 ### 4. Run
 
