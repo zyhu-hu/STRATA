@@ -320,12 +320,18 @@ GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE
 
 ### 2. Domain: the globe or a window
 
-- **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3`. A 24 h run takes about 1 to
-  1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
-- **Window**: `--window-grid GRID`, where `GRID` is the path of the region's grid file,
-  the one `build_stores.py grid` wrote to `--out` (`$WORK/kirk_grid.zarr` above). The
-  run predicts only the window that file describes. Where the window is and how large
-  it is are set when the grid file is built, not at run time:
+The options named in this section and the next are options of the run command,
+`scripts/ace/run_screamcast_nudged.py`, unless another command is named. Section 4
+shows the whole command.
+
+- **Globe**: all 1,536 tiles. Add `--sht-omega-lmax 3` to the run command. A 24 h run
+  takes about 1 to 1.5 h on two nodes of 8 H100 GPUs (87 min replayed).
+- **Window**: add `--window-grid GRID` to the run command. `GRID` is the path of the
+  region's grid file: the `--out` of `build_stores.py grid` in section 1
+  (`$WORK/kirk_grid.zarr`). The run predicts only the window that file describes.
+
+  The run command has no option for where the window is or how large it is. Both are
+  fixed when the grid file is built, by two options of `build_stores.py grid`:
   - `--center=LAT,LON` is the window's center;
   - `--window-tiles N,M` is its size: N rows (south to north) by M columns (west to
     east) of 128 px tiles, about 600 km each, 1 to 14 each. 8 x 8 tiles are about
@@ -333,11 +339,11 @@ GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE
 
   The grid is rotated so that the window sits in the middle of a cube face wherever it
   is. Around the window is a frame of boundary tiles, one tile wide, that follows the
-  driver's large-scale change, so a window run needs driver stores (`--driver-stores`).
-  The initial condition and the drivers must be built on the same grid file
-  (`build_stores.py stores --grid GRID`). A 24 h run takes about 5 minutes for a 4 x 4
-  window and about 6 minutes for an 8 x 4 window on one node of 8 H100 GPUs, start-up
-  included.
+  driver's large-scale change, so a window run needs driver stores (`--driver-stores`
+  on the run command). The initial condition and the drivers must be built on the same
+  grid file (`build_stores.py stores --grid GRID`, section 1). A 24 h run takes about
+  5 minutes for a 4 x 4 window and about 6 minutes for an 8 x 4 window on one node of
+  8 H100 GPUs, start-up included.
 
 ### 3. Free rollout or replay
 
@@ -352,6 +358,8 @@ GPU with the download). `--cache` sets earth2studio's cache, `EARTH2STUDIO_CACHE
   `--replay-every-hours` (6), `--replay-ell-half` (160, the scale where the increment is
   halved, about 250 km), `--replay-vars` (default all seven model inputs) and
   `--replay-level-ramp 800,900` (leave the boundary layer free).
+
+The run command's options for the four combinations:
 
 | | Globe | Window |
 |---|---|---|
