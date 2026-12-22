@@ -325,6 +325,7 @@ patches one of these stores must do the same.
 
 `fast_ic.py` contains code ported from HICCUP, Copyright 2026, Lawrence
 Livermore National Security, LLC, released under the 3-Clause BSD license.
-The full HICCUP notice is kept at the top of `fast_ic.py`, as that license
-requires. The L128 coordinate file downloaded above is part of HICCUP and is
-covered by the same license.
+`scripts/ace/build_map.py` passes HICCUP's ERA5 grid description to
+`ncremap -G`. The full HICCUP notice is kept at the top of both files, as that
+license requires. The L128 coordinate file downloaded above is part of HICCUP
+and is covered by the same license.
