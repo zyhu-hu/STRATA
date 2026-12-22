@@ -21,7 +21,7 @@ from __future__ import annotations
 import dataclasses
 import os
 from collections import OrderedDict
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Mapping
 from datetime import datetime
 
 import numpy as np
@@ -696,6 +696,55 @@ class ScreamcastModel(torch.nn.Module):
                 "static_forcing", torch.stack(channels), persistent=False
             )  # [n_static, f, n, n]
 
+        self.register_buffer(
+            "latlon", torch.stack([lat_deg, lon_deg], dim=-1), persistent=False
+        )  # [f, n, n, 2] degrees
+        self._n_faces = lat_deg.shape[0]
+        self.set_tile_size(lat_deg.shape[-1])
+
+    def set_grid(
+        self,
+        lat_deg: torch.Tensor,
+        lon_deg: torch.Tensor,
+        static_forcing: Mapping[str, torch.Tensor],
+    ) -> None:
+        """Set the lat/lon grid and the static forcing on it, both as given.
+
+        :meth:`set_latlon` regrids the model's own static forcing to the new
+        points. This method takes the caller's values at those points instead,
+        so the grid the model was constructed with is not used. A window run
+        passes the fields of its grid file. Also calls :meth:`set_tile_size`.
+
+        Parameters
+        ----------
+        lat_deg, lon_deg:
+            Tensors of shape ``[f, n, n]`` in degrees, on the model's device.
+        static_forcing:
+            The static forcing by name, each ``[f, n, n]`` on the model's
+            device. It must hold every static forcing variable of the model;
+            other names are ignored.
+        """
+        lat_deg = lat_deg.float()
+        lon_deg = lon_deg.float()
+        if lat_deg.shape[-2] != lat_deg.shape[-1]:
+            raise ValueError(
+                f"set_grid requires a square spatial grid; "
+                f"got shape {tuple(lat_deg.shape)}"
+            )
+        channels = []
+        for name in self._static_forcing_names:
+            channel = static_forcing[name].to(torch.float32)
+            if channel.shape != lat_deg.shape:
+                raise ValueError(
+                    f"static forcing {name!r} is {tuple(channel.shape)}, "
+                    f"the grid is {tuple(lat_deg.shape)}"
+                )
+            channels.append(channel)
+        self.register_buffer(
+            "static_forcing",
+            torch.stack(channels) if channels else None,
+            persistent=False,
+        )  # [n_static, f, n, n]
         self.register_buffer(
             "latlon", torch.stack([lat_deg, lon_deg], dim=-1), persistent=False
         )  # [f, n, n, 2] degrees

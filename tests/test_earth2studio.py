@@ -297,6 +297,58 @@ def test_reset_latlon_raises_without_src():
         model.reset_latlon()
 
 
+def _model_with_static_forcing() -> ScreamcastModel:
+    """A model whose own static forcing is -1 everywhere on its six faces."""
+    return ScreamcastModel(
+        pipeline=_make_screamcast_model().pipeline,
+        tile_size=_TILE_SIZE,
+        levels=np.arange(_LEVEL_START, _LEVEL_END, _PLEVEL),
+        variables_prognostic=_VARS_PROG,
+        variables_forcing=("landfrac", "phis"),
+        variables_diagnostic=_VARS_DIAG,
+        latlon=_synthetic_latlon(6, _TILE_SIZE),
+        static_forcing=torch.full((2, 6, _TILE_SIZE, _TILE_SIZE), -1.0),
+    )
+
+
+def test_set_grid_takes_the_callers_static_forcing():
+    """The forcing channels of the next input are the values given to set_grid, by
+    name, and not the model's own static forcing regridded."""
+    model = _model_with_static_forcing()
+    n = _TILE_SIZE
+    lat = torch.linspace(10.0, 20.0, 2 * n * n).reshape(2, n, n)
+    lon = torch.linspace(200.0, 210.0, 2 * n * n).reshape(2, n, n)
+    given = {
+        "phis": torch.rand(2, n, n),
+        "sgh30": torch.rand(2, n, n),
+        "landfrac": torch.rand(2, n, n),
+    }
+    model.set_grid(lat, lon, given)
+
+    assert model._n_faces == 2
+    assert model.tile_size == n
+    assert torch.equal(model.latlon[..., 0], lat)
+    assert torch.equal(model.latlon[..., 1], lon)
+    coords = OrderedDict(face=np.arange(2), x=np.arange(n), y=np.arange(n))
+    full = model._build_full_input(torch.zeros(1, 1, 2, n, n), coords)
+    assert full.shape == (1, 3, 2, n, n)
+    assert torch.equal(full[0, 1], given["landfrac"])
+    assert torch.equal(full[0, 2], given["phis"])
+    assert torch.all(model._src_static_forcing == -1.0)
+
+
+def test_set_grid_refuses_missing_or_misshaped_static_forcing():
+    model = _model_with_static_forcing()
+    n = _TILE_SIZE
+    lat = torch.zeros(2, n, n)
+    with pytest.raises(KeyError, match="phis"):
+        model.set_grid(lat, lat, {"landfrac": lat})
+    with pytest.raises(ValueError, match="static forcing 'phis'"):
+        model.set_grid(lat, lat, {"landfrac": lat, "phis": lat[:1]})
+    with pytest.raises(ValueError, match="square"):
+        model.set_grid(lat[..., :-1], lat[..., :-1], {})
+
+
 def test_set_latlon_raises_when_static_forcing_missing():
     model = _make_screamcast_model()
     model._static_forcing_names = ["phis"]  # declared but no tensor provided

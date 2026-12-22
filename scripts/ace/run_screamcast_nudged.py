@@ -995,7 +995,20 @@ def main() -> None:
     else:
         unpad = channel_chunked(args.halo_channel_chunk)(halo_exchange.topology.crop)
 
-    model.set_latlon(lat_deg=halo_exchange.lat_deg, lon_deg=halo_exchange.lon_deg)
+    if regional:
+        # the model's static fields are the grid file's, not its own regridded
+        model.set_grid(
+            lat_deg=halo_exchange.lat_deg,
+            lon_deg=halo_exchange.lon_deg,
+            static_forcing={
+                name: halo_exchange.padded_tiles(
+                    torch.from_numpy(window_grid.fields[name])
+                ).to(device)
+                for name in ("phis", "sgh30", "landfrac")
+            },
+        )
+    else:
+        model.set_latlon(lat_deg=halo_exchange.lat_deg, lon_deg=halo_exchange.lon_deg)
     if args.forecast_model == "screamcast":
         model.compile()
 

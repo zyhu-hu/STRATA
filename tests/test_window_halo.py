@@ -265,15 +265,34 @@ def _driver_boundary(size, ic, drivers, smooth_px):
     return topo, boundary
 
 
+@pytest.mark.parametrize("world_size, rank", [(1, 0), (2, 1)])
+def test_padded_tiles_cuts_a_box_field_around_each_local_tile(
+    grid, size, world_size, rank
+):
+    """A field given on the box of the window and its boundary tiles (a static field
+    of a grid file) comes back as the face's field around each local tile."""
+    topo = _topology(size, world_size, rank)
+    halo = _halo(topo, grid)
+    field = torch.randn(6, FACE, FACE)
+    padded = halo.padded_tiles(_box(topo, field))
+    assert padded.shape == (topo.tiles_per_rank, TILE + 2 * HALO, TILE + 2 * HALO)
+    for k, (f, i, j) in enumerate(topo.local_tiles):
+        rows = slice(i * TILE - HALO, (i + 1) * TILE + HALO)
+        cols = slice(j * TILE - HALO, (j + 1) * TILE + HALO)
+        assert torch.equal(padded[k], field[f, rows, cols])
+    with pytest.raises(ValueError, match="is not the"):
+        halo.padded_tiles(_box(topo, field)[:-1])
+
+
 def test_the_window_halo_refuses_positions_that_are_not_its_box(grid):
     topo = _topology((3, 2))
     lat, lon = grid
     interior = (..., slice(PAD, PAD + FACE), slice(PAD, PAD + FACE))
     box = _box(topo, lat[interior])
     kw = dict(topology=topo, device=torch.device("cpu"))
-    with pytest.raises(ValueError, match="are not the"):
+    with pytest.raises(ValueError, match="is not the"):
         WindowHaloPadding.from_box(lat=box[1:], lon=box[1:], **kw)
-    with pytest.raises(ValueError, match="are not the"):
+    with pytest.raises(ValueError, match="is not the"):
         WindowHaloPadding.from_box(lat=box.T, lon=box.T, **kw)
     wide = WindowTileTopology(
         world_size=1,

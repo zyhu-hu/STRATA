@@ -19,10 +19,10 @@ and its boundary tiles, and the stores and the run compute nothing outside them:
    statics, areas of all its columns) to find the window's values.
 2. **Stores.** The initial condition and the drivers depend on the date and the data
    source. Each is built on the grid file's points and holds nothing else.
-3. **Run.** The run takes the window's geometry from the grid file and its states from
-   the stores. The model still loads its own static fields for the whole native grid
-   from `AUX_DATA_ROOT` and regrids them to the window's positions, as in a global
-   run.
+3. **Run.** The run takes the window's geometry and the model's static fields from the
+   grid file and its states from the stores. Loading the model still reads the native
+   grid's positions and static fields from `AUX_DATA_ROOT`, as in a global run, but a
+   window run does not use them.
 
 ## Run
 
@@ -85,9 +85,9 @@ tiles, and writes for them, each as `(rows, cols)`:
 
 - `lat` and `lon`, the true positions of the rotated points, in degrees;
 - `phis`, `sgh30` and `landfrac`, the native SCREAM arrays at the nearest native
-  point. The model regrids its own static fields the same way, in float32 where the
-  builder uses float64, so the two can pick neighbouring native points at a few
-  pixels in 10,000;
+  point. The run gives them to the model as its static fields
+  (`ScreamcastModel.set_grid`), so the model sees the `phis` that the stores' surface
+  pressure was adjusted to;
 - `area`, the cell areas: the native ones, which a rotation keeps;
 - the attributes `window_tiles`, `tile_size`, `rotation_center` and `rotation_matrix`
   (the 3 x 3 matrix applied to unit vectors).
@@ -95,7 +95,7 @@ tiles, and writes for them, each as `(rows, cols)`:
 A grid file of a 4 x 4 window of 128-pixel tiles is 768 x 768 points.
 
 The run takes everything about its geometry from the grid file: the window's size and
-tiles, the positions that the model's static fields and `coszr`, the replay's analysis
+tiles, the model's static fields, the positions that `coszr`, the replay's analysis
 and the output use, and the areas. It does not read `--grid-tgt`. Every `--ic-store`
 and `--driver-stores` store must repeat the grid file's attributes, or the run stops
 at start-up; a global run refuses the stores of a window.

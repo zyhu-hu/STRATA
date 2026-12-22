@@ -103,32 +103,17 @@ class WindowHaloPadding(torch.nn.Module):
         """Build the halo exchange; ``lat``/``lon`` are the positions in degrees on the
         ``(rows, cols)`` box of the window and its boundary tiles (a window grid),
         from which the positions of the padded local tiles are cut."""
-        _, r0, r1, c0, c1 = topology.outer_pixel_box()
-        if tuple(lat.shape) != (r1 - r0, c1 - c0) or lon.shape != lat.shape:
-            raise ValueError(
-                f"positions {tuple(lat.shape)} and {tuple(lon.shape)} are not the "
-                f"{(r1 - r0, c1 - c0)} box of the window and its boundary tiles"
-            )
-        ts, halo = topology.tile_size, topology.halo_width
-        if halo > ts:
-            raise ValueError(
-                f"halo {halo} is wider than the one-tile boundary ({ts} px)"
-            )
-
-        def padded_tiles(x: torch.Tensor) -> torch.Tensor:
-            return torch.stack(
-                [
-                    x[
-                        i * ts - halo - r0 : (i + 1) * ts + halo - r0,
-                        j * ts - halo - c0 : (j + 1) * ts + halo - c0,
-                    ]
-                    for _, i, j in topology.local_tiles
-                ]
-            )
-
         return cls(
-            topology=topology, lat_deg=padded_tiles(lat), lon_deg=padded_tiles(lon)
+            topology=topology,
+            lat_deg=_padded_tiles(topology, lat),
+            lon_deg=_padded_tiles(topology, lon),
         ).to(device)
+
+    def padded_tiles(self, box: torch.Tensor) -> torch.Tensor:
+        """The padded local tiles ``(n_local, ts + 2 halo, ts + 2 halo)`` of a field
+        on the ``(rows, cols)`` box of the window and its boundary tiles, such as a
+        static field of a window grid."""
+        return _padded_tiles(self.topology, box)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         topology = self.topology
@@ -157,6 +142,29 @@ class WindowHaloPadding(torch.nn.Module):
         padded = sources.reshape(*lead, -1)[..., self.index]
         size = topology.padded_tile_size
         return padded.reshape(*lead, tiles_per_rank, size, size)
+
+
+def _padded_tiles(topology: WindowTileTopology, box: torch.Tensor) -> torch.Tensor:
+    """Cut the padded local tiles out of ``box``, a field on the ``(rows, cols)`` box
+    of the window and its boundary tiles."""
+    _, r0, r1, c0, c1 = topology.outer_pixel_box()
+    if tuple(box.shape) != (r1 - r0, c1 - c0):
+        raise ValueError(
+            f"a field of {tuple(box.shape)} is not the {(r1 - r0, c1 - c0)} box of "
+            "the window and its boundary tiles"
+        )
+    ts, halo = topology.tile_size, topology.halo_width
+    if halo > ts:
+        raise ValueError(f"halo {halo} is wider than the one-tile boundary ({ts} px)")
+    return torch.stack(
+        [
+            box[
+                i * ts - halo - r0 : (i + 1) * ts + halo - r0,
+                j * ts - halo - c0 : (j + 1) * ts + halo - c0,
+            ]
+            for _, i, j in topology.local_tiles
+        ]
+    )
 
 
 def _halo_sources(topology: WindowTileTopology) -> torch.Tensor:
