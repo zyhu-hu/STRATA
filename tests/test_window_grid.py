@@ -126,7 +126,7 @@ def test_a_window_box_reads_a_level_of_an_array_with_an_underscore(tmp_path):
     box = load_window_box(root, ["z_mid_2", "T_2m"], SHAPE, torch.device("cpu"))
     np.testing.assert_array_equal(box[0].numpy(), z[0, 2].reshape(SHAPE))
     np.testing.assert_array_equal(box[1].numpy(), t2m[0].reshape(SHAPE))
-    for unknown in ("qv_1", "z_mid", "z_mid_x"):
+    for unknown in ("qv_1", "z_mid", "z_mid_x", "T_2m_0"):
         with pytest.raises(ValueError, match="no channel"):
             load_window_box(root, [unknown], SHAPE, torch.device("cpu"))
 

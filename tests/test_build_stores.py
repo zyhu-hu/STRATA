@@ -51,7 +51,11 @@ NATIVE = ["--phis", "PHIS", "--latlon", "LATLON", "--scream-ref", "REF"]
         ([], False),  # neither
         (["--map", "MAP", "--grid", "GRID", *NATIVE], False),  # both
         (["--map", "MAP"], False),  # the native grid needs its inputs
-        (["--grid", "GRID", "--phis", "PHIS"], False),  # which a grid file replaces
+        (["--map", "MAP", *NATIVE[:4]], False),  # all three of them
+        # which a grid file replaces: none may come with it
+        (["--grid", "GRID", "--phis", "PHIS"], False),
+        (["--grid", "GRID", "--latlon", "LATLON"], False),
+        (["--grid", "GRID", "--scream-ref", "REF"], False),
     ],
 )
 def test_stores_takes_a_map_or_a_grid(monkeypatch, extra, ok):
@@ -66,9 +70,28 @@ def test_stores_takes_a_map_or_a_grid(monkeypatch, extra, ok):
 
 def test_stores_refuses_a_start_off_the_hour_and_abbreviated_options(monkeypatch):
     ok = [*STORES, "--grid", "GRID"]
-    off_hour = [a.replace("2024-10-02T12", "2024-10-02T12:30") for a in ok]
+    minutes = [a.replace("2024-10-02T12", "2024-10-02T12:30") for a in ok]
+    seconds = [a.replace("2024-10-02T12", "2024-10-02T12:00:01") for a in ok]
     abbreviated = [a.replace("--out-dir", "--out") for a in ok]
-    for argv in (off_hour, abbreviated):
+    for argv in (minutes, seconds, abbreviated):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit):
+            build_stores.parse_args()
+
+
+def test_the_grid_command_line(monkeypatch):
+    grid = ["build_stores.py", "grid", "--center=-20,150", "--window-tiles", "4,2"]
+    grid += ["--tile-size", "128", "--scrip", "SCRIP", "--out", "GRID", *NATIVE]
+    monkeypatch.setattr(sys, "argv", grid)
+    args = build_stores.parse_args()
+    assert (args.command, args.center, args.tile_size) == ("grid", "-20,150", 128)
+    refused = [
+        [a.replace("--tile-size", "--tile") for a in grid],  # abbreviated
+        [a.replace("--center=-20,150", "--center=-91,150") for a in grid],
+        [a.replace("4,2", "4") for a in grid],
+        [a.replace("128", "100") for a in grid],  # does not divide a face
+    ]
+    for argv in refused:
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit):
             build_stores.parse_args()
@@ -143,10 +166,15 @@ def test_the_grid_command_replaces_a_grid_file_and_nothing_else(monkeypatch, tmp
     attrs.update(rotation_center=[0.0, 0.0], rotation_matrix=[0.0] * 9)
     metadata = json.dumps({"attributes": attrs})
     (store / "zarr.json").write_text(metadata)
-    for target in (stores, store):
+    fields = tmp_path / "fields"  # a grid file's arrays without its attributes
+    for name in ("lat", "lon", "phis", "sgh30", "landfrac", "area"):
+        (fields / name).mkdir(parents=True)
+    (fields / "zarr.json").write_text("{}")
+    for target in (stores, store, fields):
         with pytest.raises(SystemExit, match="not a window grid file"):
             build_stores.build_grid(_grid_args(tmp_path, str(target)))
     assert (store / "zarr.json").read_text() == metadata and (store / "U").is_dir()
+    assert (fields / "lat").is_dir()
 
     out = str(tmp_path / "grid.zarr")
     build_stores.build_grid(_grid_args(tmp_path, out, window_tiles="3,1"))

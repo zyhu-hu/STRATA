@@ -720,16 +720,21 @@ def is_window_grid(path: str) -> bool:
     return all(name in attrs for name in WINDOW_ATTRS) and entries == set(GRID_FIELDS)
 
 
+def check_grid_path(path: str) -> None:
+    """Stop unless ``path`` is free or holds a grid file, which may be replaced: a
+    mistaken ``--out`` must delete no stores."""
+    if os.path.exists(path) and not is_window_grid(path):
+        raise SystemExit(
+            f"--out {path} exists and is not a window grid file: it is not "
+            "replaced. Remove it or give another path"
+        )
+
+
 def write_window_grid(path: str, grid: WindowGrid, history: str) -> None:
     """Write ``grid`` as the grid file ``path``. An existing grid file is replaced;
-    anything else at ``path`` is refused, so that a mistaken ``--out`` deletes no
-    stores."""
+    anything else at ``path`` is refused (``check_grid_path``)."""
+    check_grid_path(path)
     if os.path.exists(path):
-        if not is_window_grid(path):
-            raise SystemExit(
-                f"--out {path} exists and is not a window grid file: it is not "
-                "replaced. Remove it or give another path"
-            )
         shutil.rmtree(path)
     root = zarr.open_group(path, mode="w", zarr_format=3)
     root.attrs.update(grid.to_attrs())
@@ -740,6 +745,7 @@ def write_window_grid(path: str, grid: WindowGrid, history: str) -> None:
 
 
 def build_grid(args: argparse.Namespace) -> None:
+    check_grid_path(args.out)  # before the work, not after it
     start = time.perf_counter()
     statics, lat_deg, lon_deg = load_statics(args.latlon, args.phis, args.scream_ref)
     with xr.open_dataset(args.scrip) as ds:

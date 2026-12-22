@@ -40,6 +40,7 @@ from screamcast.window._topology import (
 from tests.toy_cube import cube_latlon
 
 FACE, TILE, HALO, PAD = 192, 32, 4, 8  # 6 x 6 tiles per face
+CPU = torch.device("cpu")
 SIZES = [(4, 4), (3, 2), (1, 4)]
 
 
@@ -286,6 +287,27 @@ def test_the_window_halo_refuses_positions_that_are_not_its_box(grid):
         WindowHaloPadding.from_box(
             topology=wide, lat=box, lon=box, device=torch.device("cpu")
         )
+
+
+def test_a_halo_as_wide_as_a_tile_takes_whole_boundary_tiles(grid):
+    """The widest halo: each padded tile is the tile with its eight neighbours."""
+    topo = WindowTileTopology(
+        world_size=1,
+        rank=0,
+        face_size=FACE,
+        tile_size=TILE,
+        halo_width=TILE,
+        window=centered_window(3, 2, FACE // TILE),
+    )
+    lat = grid[0][..., PAD : PAD + FACE, PAD : PAD + FACE]
+    halo = WindowHaloPadding.from_box(
+        topology=topo, lat=_box(topo, lat), lon=_box(topo, lat), device=CPU
+    )
+    assert halo.lat_deg.shape == (topo.tiles_per_rank, 3 * TILE, 3 * TILE)
+    for k, (f, i, j) in enumerate(topo.local_tiles):
+        rows = slice((i - 1) * TILE, (i + 2) * TILE)
+        cols = slice((j - 1) * TILE, (j + 2) * TILE)
+        assert torch.equal(halo.lat_deg[k], lat[f, rows, cols])
 
 
 def test_build_driver_boundary_loads_each_driver_once_and_shows_it_to_on_driver(size):
